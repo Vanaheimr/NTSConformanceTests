@@ -4,11 +4,13 @@ using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Norn.NTPOverTLS;
+using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 
 using NTSConformance.Core;
 using NTSConformance.Core.Fixtures;
 using NTSConformance.Core.RawNtp;
 using NTSConformance.Core.RawNtpOverTls;
+using NTSConformance.Core.RawNtpV5;
 
 namespace NTSConformance.Client.Tests;
 
@@ -21,6 +23,11 @@ namespace NTSConformance.Client.Tests;
 /// What the client sends is TA.NTP.BuildRequest (§ 7.3.1), what it believes TA.NTP.ProcessResponse
 /// (§ 7.3.2): every requirement there that says a message is ignored has a response here that
 /// breaks just it, and the client is held to ignoring that one and none of the correct ones.
+/// </para>
+/// <para>
+/// NTPv5 is section 6.1 of the white paper "Secure Time Synchronization": the request behind a
+/// length, the same rules in the terms of NTPv5, and the negotiation of draft-ietf-ntp-ntpv5
+/// § 12 inside TLS.
 /// </para>
 /// </summary>
 [TestFixture]
@@ -348,6 +355,253 @@ public class NtpOverTlsClientTests
 
         Assert.That(result.Success,       Is.False);
         Assert.That(result.ErrorMessage,  Does.Contain("closed the connection"), result.ToString());
+
+    }
+
+    #endregion
+
+
+    #region NTPv5 - section 6.1 of "Secure Time Synchronization"
+
+    /// <summary>
+    /// The server of the negotiation: NTPv4 answered bare, echoing the offer where it speaks
+    /// NTPv5 and the request made one; NTPv5 answered behind its length where it speaks it.
+    /// </summary>
+    private static Byte[]? NegotiatingServer(CapturedNtpOverTlsRequest request, Boolean speaksNtpV5, Boolean answersNtpV5 = true)
+
+        => request.Framed
+               ? speaksNtpV5 && answersNtpV5 ? ScriptedNtpOverTlsServer.AnswerV5(request) : null
+               : ScriptedNtpOverTlsServer.Answer(request, response => {
+                     if (speaksNtpV5 && request.Packet?.ReferenceTimestamp == RawNtpV5Draft.NegotiationMagic)
+                         response.ReferenceTimestamp = RawNtpV5Draft.NegotiationMagic;
+                 });
+
+    private static async Task<NTPOverTLSResult> IgnoredForV5(String                  requirement,
+                                                             Action<RawNtpV5Packet>  tweak,
+                                                             Boolean                 clockSynchronized = false,
+                                                             TimeSpan?               serverClockOffset = null,
+                                                             Boolean                 bare              = false)
+    {
+
+        await using var server = ScriptedNtpOverTlsServer.Start(respond: request => ScriptedNtpOverTlsServer.AnswerV5(request, tweak, serverClockOffset, bare));
+
+        var result = await ClientOf(server).QueryNTPv5(clockSynchronized);
+
+        Assert.That(result.Success,    Is.False, $"the response should have been ignored by {requirement}");
+        Assert.That(result.Version,    Is.EqualTo(5));
+        Assert.That(result.IgnoredBy,  Is.EqualTo(requirement), result.ToString());
+
+        return result;
+
+    }
+
+
+    /// <summary>
+    /// Section 6.1: an NTPv5 request goes behind its length, names its draft (§ 7.1 of the draft),
+    /// and says no more than a minimized request of NTPv4 - a random client cookie, and zero in
+    /// the fields only a server fills; nothing follows it before the client closes.
+    /// </summary>
+    [Test]
+    public async Task AnNtpV5Request_GoesBehindALength_AndSaysNoMoreThanItMust()
+    {
+
+        await using var server = ScriptedNtpOverTlsServer.Start(respond: request => ScriptedNtpOverTlsServer.AnswerV5(request));
+
+        var result  = await ClientOf(server).QueryNTPv5();
+        var request = await SettledRequestOf(server);
+
+        Assert.That(result.Success,                        Is.True, result.ToString());
+        Assert.That(result.Version,                        Is.EqualTo(5));
+        Assert.That(request.Framed,                        Is.True, "behind a length");
+        Assert.That(request.PacketV5,                      Is.Not.Null, "an NTPv5 message that parses");
+
+        var packet = request.PacketV5!;
+
+        Assert.That(packet.Version,                        Is.EqualTo(5));
+        Assert.That(packet.Mode,                           Is.EqualTo(3));
+        Assert.That(packet.ClientCookie,                   Is.Not.Zero);
+        Assert.That(packet.Stratum,                        Is.Zero);
+        Assert.That(packet.RootDelay,                      Is.Zero);
+        Assert.That(packet.RootDispersion,                 Is.Zero);
+        Assert.That(packet.ServerCookie,                   Is.Zero);
+        Assert.That(packet.ReceiveTimestamp,               Is.Zero);
+        Assert.That(packet.TransmitTimestamp,              Is.Zero);
+        Assert.That(packet.ExtensionFields.Select(field => field.Type), Is.EqualTo(new[] { RawNtpV5Draft.DraftIdentification }),
+                    "the Draft Identification, and no other field");
+        Assert.That(request.OctetsAfterTheRequest,         Is.Zero);
+        Assert.That(request.ClosedByTheClient,             Is.True);
+
+    }
+
+    /// <summary>
+    /// A correct NTPv5 response is believed, and what the client reports of it is right: the
+    /// offset of the server's clock, and the maximum error "rootdelay/2+rootdisp".
+    /// </summary>
+    [Test]
+    public async Task ACorrectNtpV5Response_IsBelieved_AndItsOffsetAndMaximumErrorAreRight()
+    {
+
+        var offset = TimeSpan.FromSeconds(5);
+
+        await using var server = ScriptedNtpOverTlsServer.Start(respond: request => ScriptedNtpOverTlsServer.AnswerV5(request, serverClockOffset: offset));
+
+        var result = await ClientOf(server).QueryNTPv5();
+
+        Assert.That(result.Success,                                       Is.True, result.ToString());
+        Assert.That(result.NTPv5Response,                                 Is.Not.Null);
+        Assert.That((result.ClockOffset!.Value - offset).Duration(),      Is.LessThan(TimeSpan.FromMilliseconds(500)));
+        Assert.That(result.MaximumError!.Value.TotalMilliseconds,         Is.EqualTo(1.0 / 2 + 1.0).Within(0.01), "1 ms root delay, 1 ms root dispersion");
+
+    }
+
+    /// <summary>REQ.TA.NTP.ProcessResponse.52 in NTPv5: a mode other than 4.</summary>
+    [Test]
+    public Task AnNtpV5ResponseOfAnotherMode_IsIgnored()
+        => IgnoredForV5("REQ.TA.NTP.ProcessResponse.52", response => response.Mode = 3);
+
+    /// <summary>REQ.TA.NTP.ProcessResponse.51 in NTPv5: a framed answer of version 4, and a bare answer.</summary>
+    [Test]
+    public async Task AnNtpV5RequestAnsweredInNtpV4_IsIgnored()
+    {
+        await IgnoredForV5("REQ.TA.NTP.ProcessResponse.51", response => response.Version = 4);
+        await IgnoredForV5("REQ.TA.NTP.ProcessResponse.51", _ => { }, bare: true);
+    }
+
+    /// <summary>REQ.TA.NTP.ProcessResponse.30 in NTPv5: the client cookie takes the place of the origin timestamp.</summary>
+    [Test]
+    public Task AnNtpV5ResponseWithAnotherClientCookie_IsIgnored()
+        => IgnoredForV5("REQ.TA.NTP.ProcessResponse.30", response => response.ClientCookie ^= 1);
+
+    /// <summary>REQ.TA.NTP.ProcessResponse.50 in NTPv5: the flag Unsynchronized takes the place of leap indicator 3.</summary>
+    [Test]
+    public Task AnUnsynchronizedNtpV5Server_IsIgnored()
+        => IgnoredForV5("REQ.TA.NTP.ProcessResponse.50", response => response.Flags |= RawNtpV5Draft.Unsynchronized);
+
+    /// <summary>REQ.TA.NTP.ProcessResponse.40 in NTPv5: a transmit timestamp of zero.</summary>
+    [Test]
+    public Task AnNtpV5ResponseWithoutATransmitTimestamp_IsIgnored()
+        => IgnoredForV5("REQ.TA.NTP.ProcessResponse.40", response => response.TransmitTimestamp = 0);
+
+    /// <summary>draft-ietf-ntp-ntpv5 § 9.5: stratum 0 is no time.</summary>
+    [Test]
+    public Task AnNtpV5ResponseOfStratum0_IsIgnored()
+        => IgnoredForV5("draft-ietf-ntp-ntpv5 § 9.5", response => response.Stratum = 0);
+
+    /// <summary>draft-ietf-ntp-ntpv5 § 7.1 and § 9.4: a response that names another draft than the request.</summary>
+    [Test]
+    public Task AnNtpV5ResponseOfAnotherDraft_IsIgnored()
+        => IgnoredForV5("draft-ietf-ntp-ntpv5 § 9.4", response => {
+               response.ExtensionFields.Clear();
+               response.ExtensionFields.Add(RawNtpV5ExtensionField.DraftIdentification("draft-ietf-ntp-ntpv5-09"));
+           });
+
+    /// <summary>REQ.TA.NTP.ProcessResponse.110 in NTPv5: more than 1000 s off a synchronized clock.</summary>
+    [Test]
+    public Task AnNtpV5ResponseFarFromASynchronizedClock_IsIgnored()
+        => IgnoredForV5("REQ.TA.NTP.ProcessResponse.110", _ => { }, clockSynchronized: true, serverClockOffset: TimeSpan.FromSeconds(2000));
+
+    /// <summary>REQ.TA.NTP.ProcessResponse.10 in NTPv5: a response that took more than 9 seconds.</summary>
+    [Test]
+    [Category(TestCategories.Slow)]
+    public async Task AnNtpV5ResponseDelayedMoreThan9Seconds_IsIgnored()
+    {
+
+        await using var server = ScriptedNtpOverTlsServer.Start(respond: request => ScriptedNtpOverTlsServer.AnswerV5(request), delay: TimeSpan.FromSeconds(9.5));
+
+        var result = await ClientOf(server, timeout: TimeSpan.FromSeconds(20)).QueryNTPv5();
+
+        Assert.That(result.Success,    Is.False);
+        Assert.That(result.IgnoredBy,  Is.EqualTo("REQ.TA.NTP.ProcessResponse.10"), result.ToString());
+
+    }
+
+
+    /// <summary>
+    /// Section 3.2.4 with `Versions` `v5, v4`: the first request is NTPv4, minimized as Table 7.1
+    /// has it but for the magic of draft-ietf-ntp-ntpv5 § 12 in its reference timestamp; once the
+    /// server echoes it, the next request is NTPv5 behind a length.
+    /// </summary>
+    [Test]
+    public async Task TheNegotiation_OffersNtpV5_AndChangesToItAfterTheEcho()
+    {
+
+        await using var server = ScriptedNtpOverTlsServer.Start(respond: request => NegotiatingServer(request, speaksNtpV5: true));
+
+        var client      = ClientOf(server);
+        var negotiation = new NTPv5VersionNegotiation();
+
+        var first       = await client.QueryNegotiated(negotiation);
+        var offer       = await SettledRequestOf(server);
+
+        Assert.That(first.Success,                          Is.True, first.ToString());
+        Assert.That(first.Version,                          Is.EqualTo(4));
+        Assert.That(first.NTPv5Echoed,                      Is.True);
+        Assert.That(offer.Framed,                           Is.False, "the offer goes out in a bare NTPv4 request");
+        Assert.That(offer.Packet!.ReferenceTimestamp,       Is.EqualTo(RawNtpV5Draft.NegotiationMagic));
+        Assert.That(offer.Packet.Precision,                 Is.EqualTo(32), "minimized but for the magic");
+        Assert.That(offer.Packet.OriginTimestamp,           Is.Zero);
+        Assert.That(offer.Packet.ReceiveTimestamp,          Is.Zero);
+
+        var second      = await client.QueryNegotiated(negotiation);
+        var ntpv5       = await SettledRequestOf(server);
+
+        Assert.That(second.Success,                         Is.True, second.ToString());
+        Assert.That(second.Version,                         Is.EqualTo(5));
+        Assert.That(ntpv5.Framed,                           Is.True);
+        Assert.That(ntpv5.PacketV5,                         Is.Not.Null);
+        Assert.That(server.Requests,                        Has.Count.EqualTo(2));
+
+    }
+
+    /// <summary>
+    /// A server that does not echo the offer - a smart meter gateway of NTPv4 alone - goes on
+    /// being asked in NTPv4, and gives the time every time.
+    /// </summary>
+    [Test]
+    public async Task WithoutAnEcho_TheNegotiationStaysWithNtpV4()
+    {
+
+        await using var server = ScriptedNtpOverTlsServer.Start(respond: request => NegotiatingServer(request, speaksNtpV5: false));
+
+        var client      = ClientOf(server);
+        var negotiation = new NTPv5VersionNegotiation();
+
+        for (var i = 0; i < 3; i++)
+        {
+            var result = await client.QueryNegotiated(negotiation);
+            Assert.That(result.Success,   Is.True, result.ToString());
+            Assert.That(result.Version,   Is.EqualTo(4));
+        }
+
+        await SettledRequestOf(server);
+
+        Assert.That(server.Requests.Select(request => request.Framed),                       Is.All.False);
+        Assert.That(server.Requests.Select(request => request.Packet!.ReferenceTimestamp),   Is.All.EqualTo(RawNtpV5Draft.NegotiationMagic));
+
+    }
+
+    /// <summary>
+    /// draft-ietf-ntp-ntpv5 § 12: where NTPv5 goes unanswered after the echo, the client goes back
+    /// to NTPv4, and makes no offer while it backs off.
+    /// </summary>
+    [Test]
+    public async Task WhenNtpV5GoesUnanswered_TheClientGoesBackToNtpV4()
+    {
+
+        await using var server = ScriptedNtpOverTlsServer.Start(respond: request => NegotiatingServer(request, speaksNtpV5: true, answersNtpV5: false));
+
+        var client      = ClientOf(server, timeout: TimeSpan.FromSeconds(5));
+        var negotiation = new NTPv5VersionNegotiation(MaxFailures: 2, BackoffRequests: 3);
+
+        var results     = new List<NTPOverTLSResult>();
+
+        for (var i = 0; i < 4; i++)
+            results.Add(await client.QueryNegotiated(negotiation));
+
+        Assert.That(results.Select(result => result.Version), Is.EqualTo(new Byte[] { 4, 5, 5, 4 }));
+        Assert.That(results.Select(result => result.Success), Is.EqualTo(new[] { true, false, false, true }));
+        Assert.That(results[3].NTPv5Offered,                   Is.False, "no offer while it backs off");
+        Assert.That(negotiation.Version,                       Is.EqualTo(NTPv5NegotiatedVersion.NTPv4Only));
 
     }
 

@@ -6,11 +6,13 @@ using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 
 using NTSConformance.Core;
 using NTSConformance.Core.Fixtures;
 using NTSConformance.Core.RawNtp;
 using NTSConformance.Core.RawNtpOverTls;
+using NTSConformance.Core.RawNtpV5;
 
 namespace NTSConformance.Server.Tests;
 
@@ -26,6 +28,12 @@ namespace NTSConformance.Server.Tests;
 /// both kinds Table 7.1 describes: the ordinary one of RFC 5905, and the minimized one its
 /// note says "RFC5905-konforme NTP-Server akzeptieren".
 /// </para>
+/// <para>
+/// NTPv5 is not the guideline's but section 6.1 of the white paper "Secure Time
+/// Synchronization": an NTPv5 message behind a big-endian uint16 of its length, NTPv4 bare as
+/// before, the first octet telling which, and the offer of draft-ietf-ntp-ntpv5 § 12 echoed in
+/// NTPv4 by a server that speaks NTPv5.
+/// </para>
 /// </summary>
 [TestFixture]
 [Category(TestCategories.Loopback)]
@@ -35,7 +43,9 @@ public class NtpOverTlsServerTests
     #region (private) Start(...)
 
     private static Task<NTSServer> Start(TestCertificate?                                         certificate                 = null,
-                                         RemoteTLSClientCertificateValidationHandler<NTSServer>?  clientCertificateValidator  = null)
+                                         RemoteTLSClientCertificateValidationHandler<NTSServer>?  clientCertificateValidator  = null,
+                                         NTPv5Support                                             ntpv5                       = NTPv5Support.Disabled,
+                                         Boolean                                                  plainNtp                    = true)
 
         => FreePort.WithFreePorts(async (tcpPort, udpPort) => {
 
@@ -52,6 +62,8 @@ public class NtpOverTlsServerTests
                                           TLSCertificate:                        cert.Certificate,
                                           TLSPrivateKey:                         cert.PrivateKey,
                                           TLSCertificateChain:                   cert.IntermediateCertificates,
+                                          PlainNTP:                              plainNtp,
+                                          NTPv5:                                 ntpv5,
                                           NTPOverTLSPort:                        tlsPort,
                                           NTPOverTLSClientCertificateValidator:  clientCertificateValidator);
 
@@ -289,9 +301,8 @@ public class NtpOverTlsServerTests
     #region WhatIsNoClientRequest_IsNotAnswered(...)
 
     /// <summary>
-    /// Only a client request is answered (RFC 5905 § 9.2), and no NTPv5: the guideline knows
-    /// NTPv4 alone. A server's own response, a symmetric or a broadcast packet, or an NTPv5
-    /// header get no answer, and the connection ends.
+    /// Only a client request is answered (RFC 5905 § 9.2). A server's own response, a symmetric
+    /// or a broadcast packet get no answer, and the connection ends.
     /// </summary>
     [Test]
     public async Task WhatIsNoClientRequest_IsNotAnswered([Values(RawNtpMode.SymmetricActive, RawNtpMode.Server, RawNtpMode.Broadcast)] Byte mode)
@@ -318,8 +329,79 @@ public class NtpOverTlsServerTests
 
     }
 
+    #endregion
+
+    #region NTPv5 - section 6.1 of "Secure Time Synchronization"
+
+    private static Byte[] NtpV5Request(out RawNtpV5Packet request, String draft = RawNtpV5Draft.Identification)
+    {
+        request = RawNtpV5Packet.ClientRequest(DraftIdentification: draft);
+        return request.Write();
+    }
+
+    private static RawNtpV5Packet ReadV5((Byte[]? Message, Boolean Framed, String? Error) answer, RawNtpV5Packet request)
+    {
+
+        Assert.That(answer.Error,   Is.Null,     answer.Error);
+        Assert.That(answer.Message, Is.Not.Null, "an answer");
+        Assert.That(answer.Framed,  Is.True,     "an NTPv5 response behind its length");
+        Assert.That(RawNtpV5Packet.TryRead(answer.Message, out var response, out var error), Is.True, error);
+
+        Assert.That(response!.Version,       Is.EqualTo(5));
+        Assert.That(response.Mode,           Is.EqualTo(4));
+        Assert.That(response.ClientCookie,   Is.EqualTo(request.ClientCookie), "§ 9.4: the client cookie of the request");
+        Assert.That(response.Flags & RawNtpV5Draft.Unsynchronized, Is.Zero, "a synchronized server");
+        Assert.That(response.Find(RawNtpV5Draft.DraftIdentification)?.Data, Is.EqualTo(System.Text.Encoding.ASCII.GetBytes(RawNtpV5Draft.Identification)),
+                    "§ 7.1: the Draft Identification of the request, echoed");
+
+        return response;
+
+    }
+
+
+    /// <summary>
+    /// An NTPv5 request behind its length gets an NTPv5 response behind its length, as long as
+    /// the request (§ 7.1 and § 10 of the draft), over TLS 1.2 and 1.3 - from a server of NTS
+    /// alone as well, since TLS protects what it carries.
+    /// </summary>
     [Test]
-    public async Task AnNtpV5Header_IsNotAnswered()
+    public async Task AnNtpV5RequestBehindALength_IsAnswered([Values(SslProtocols.Tls12, SslProtocols.Tls13)] SslProtocols protocol)
+    {
+
+        var server = await Start(ntpv5: NTPv5Support.Draft, plainNtp: false);
+
+        try
+        {
+
+            await using var connection = await RawNtpOverTlsConnection.ConnectAsync(server.NTPOverTLSPort!.Value.ToUInt16(), protocol);
+
+            var message  = NtpV5Request(out var request);
+
+            Assert.That(message.Length, Is.GreaterThan(48), "the Draft Identification makes the request longer than its header");
+
+            var answer   = await connection.ExchangeFramedAsync(message);
+            var response = ReadV5(answer, request);
+
+            Assert.That(answer.Message!.Length, Is.EqualTo(message.Length), "§ 10: a response no longer than its request");
+            Assert.That(response.Stratum,       Is.InRange(1, 15));
+            Assert.That(response.Timescale,     Is.EqualTo(RawNtpV5Draft.UTC));
+            Assert.That(response.ReceiveTimestamp,  Is.Not.Zero);
+            Assert.That(response.TransmitTimestamp, Is.Not.Zero);
+
+        }
+        finally
+        {
+            await server.ShutdownAsync();
+        }
+
+    }
+
+
+    /// <summary>
+    /// A server without NTPv5 answers a framed message with nothing, and ends the connection.
+    /// </summary>
+    [Test]
+    public async Task AnNtpV5RequestBehindALength_IsNotAnswered_WhereTheServerHasNoNtpV5()
     {
 
         var server = await Start();
@@ -329,10 +411,138 @@ public class NtpOverTlsServerTests
 
             await using var connection = await RawNtpOverTlsConnection.ConnectAsync(server.NTPOverTLSPort!.Value.ToUInt16());
 
-            var request = new Byte[48];
-            request[0]  = (5 << 3) | 3;   // NTPv5, mode 3
+            var answer = await connection.ExchangeFramedAsync(NtpV5Request(out _));
 
-            Assert.That(await connection.ExchangeAsync(request), Is.Empty);
+            Assert.That(answer.Message, Is.Null);
+            Assert.That(answer.Error,   Is.Null, "the connection ends, rather than carrying half an answer");
+            Assert.That(server.Metrics.NTPOverTLSResponsesSent, Is.Zero);
+
+        }
+        finally
+        {
+            await server.ShutdownAsync();
+        }
+
+    }
+
+
+    /// <summary>
+    /// Section 6.1: NTPv5 only behind a length, and only NTPv5 behind one. A bare NTPv5 header,
+    /// an NTPv4 header behind a length, a request of another draft, and a length below 48 or
+    /// above 2,047 octets get no answer, and the connection ends.
+    /// </summary>
+    [TestCase("bare NTPv5",          TestName = "A bare NTPv5 header")]
+    [TestCase("framed NTPv4",        TestName = "An NTPv4 header behind a length")]
+    [TestCase("other draft",         TestName = "An NTPv5 request of another draft")]
+    [TestCase("length 47",           TestName = "A length of 47")]
+    [TestCase("length 16384",        TestName = "A length of 16384")]
+    public async Task WhatSection61DoesNotAllow_IsNotAnswered(String what)
+    {
+
+        var server = await Start(ntpv5: NTPv5Support.Draft);
+
+        try
+        {
+
+            await using var connection = await RawNtpOverTlsConnection.ConnectAsync(server.NTPOverTLSPort!.Value.ToUInt16());
+
+            var octets = what switch {
+                             "bare NTPv5"    => NtpV5Request(out _),
+                             "framed NTPv4"  => RawNtpOverTls.Frame(RawNtpWriter.WriteHeaderOnly(RawNtpPacket.ClientRequest())),
+                             "other draft"   => RawNtpOverTls.Frame(NtpV5Request(out _, "draft-ietf-ntp-ntpv5-09")),
+                             "length 47"     => RawNtpOverTls.Frame(new Byte[47]),
+                             "length 16384"  => [ 0x40, 0x00, .. new Byte[48] ],
+                             _               => throw new ArgumentException(what)
+                         };
+
+            var answer = await connection.ExchangeRawAsync(octets);
+
+            Assert.That(answer.Message, Is.Null, $"{what}: no answer");
+            Assert.That(server.Metrics.NTPOverTLSResponsesSent, Is.Zero);
+
+        }
+        finally
+        {
+            await server.ShutdownAsync();
+        }
+
+    }
+
+
+    /// <summary>
+    /// draft-ietf-ntp-ntpv5 § 12 over TLS: an NTPv4 request that offers NTPv5 with the magic in
+    /// its reference timestamp - minimized as Table 7.1 has it but for the magic - is echoed by a
+    /// server that speaks NTPv5, and only by one. An NTPv4 request without the offer never is.
+    /// </summary>
+    [Test]
+    public async Task TheOfferOfNtpV5_IsEchoed_WhereTheServerSpeaksIt([Values] Boolean ntpv5)
+    {
+
+        var server = await Start(ntpv5: ntpv5 ? NTPv5Support.Draft : NTPv5Support.Disabled);
+
+        try
+        {
+
+            await using var connection = await RawNtpOverTlsConnection.ConnectAsync(server.NTPOverTLSPort!.Value.ToUInt16());
+
+            var offer    = Read(await connection.ExchangeAsync(RawNtpWriter.WriteHeaderOnly(new RawNtpPacket {
+                                                                                                  Version             = 4,
+                                                                                                  Mode                = RawNtpMode.Client,
+                                                                                                  Precision           = 32,
+                                                                                                  ReferenceTimestamp  = RawNtpV5Draft.NegotiationMagic,
+                                                                                                  TransmitTimestamp   = 0x0123456789ABCDEFUL
+                                                                                              })));
+
+            Assert.That(offer.Version, Is.EqualTo(4));
+            Assert.That(offer.ReferenceTimestamp == RawNtpV5Draft.NegotiationMagic, Is.EqualTo(ntpv5),
+                        ntpv5 ? "the magic echoed: NTPv5 is spoken here" : "no echo from a server without NTPv5");
+
+            var plain    = Read(await connection.ExchangeAsync(MinimizedRequest(out _)));
+
+            Assert.That(plain.ReferenceTimestamp, Is.Not.EqualTo(RawNtpV5Draft.NegotiationMagic), "no echo without an offer");
+
+        }
+        finally
+        {
+            await server.ShutdownAsync();
+        }
+
+    }
+
+
+    /// <summary>
+    /// What the negotiation of section 3.2.4 does on one connection: the offer in a bare NTPv4
+    /// request, NTPv5 behind a length once it is echoed, and NTPv4 again - each answered in the
+    /// framing it came in.
+    /// </summary>
+    [Test]
+    public async Task BothVersions_OnOneConnection()
+    {
+
+        var server = await Start(ntpv5: NTPv5Support.Draft);
+
+        try
+        {
+
+            await using var connection = await RawNtpOverTlsConnection.ConnectAsync(server.NTPOverTLSPort!.Value.ToUInt16());
+
+            var offer      = RawNtpPacket.ClientRequest();
+            offer.ReferenceTimestamp = RawNtpV5Draft.NegotiationMagic;
+
+            var first      = await connection.ExchangeRawAsync(RawNtpWriter.WriteHeaderOnly(offer));
+
+            Assert.That(first.Framed,                         Is.False, "NTPv4 answered bare");
+            Assert.That(Read(first.Message!).ReferenceTimestamp, Is.EqualTo(RawNtpV5Draft.NegotiationMagic));
+
+            var second     = await connection.ExchangeFramedAsync(NtpV5Request(out var request));
+
+            ReadV5(second, request);
+
+            var third      = await connection.ExchangeRawAsync(OrdinaryRequest(out var transmit));
+
+            Assert.That(third.Framed,                         Is.False);
+            Assert.That(Read(third.Message!).OriginTimestamp, Is.EqualTo(transmit));
+            Assert.That(server.Metrics.NTPOverTLSResponsesSent, Is.EqualTo(3));
 
         }
         finally

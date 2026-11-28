@@ -6,6 +6,7 @@ using System.Security.Cryptography.X509Certificates;
 
 using NTSConformance.Core.Fixtures;
 using NTSConformance.Core.RawNtp;
+using NTSConformance.Core.RawNtpV5;
 
 namespace NTSConformance.Core.RawNtpOverTls;
 
@@ -19,11 +20,89 @@ namespace NTSConformance.Core.RawNtpOverTls;
 /// Linux - and the NTP codec is this suite's, so that neither shares code with Norn, whose two
 /// ends both run on BouncyCastle.
 /// </para>
+/// <para>
+/// NTPv5 is section 6.1 of the white paper "Secure Time Synchronization": each NTPv5 message goes
+/// behind a big-endian uint16 of its length, 48 to 2,047, while NTPv4 stays bare. The first octet
+/// tells which - a length below 2,048 has the bits VN 0, which no NTP message has.
+/// </para>
 /// </summary>
 public static class RawNtpOverTls
 {
 
-    public const Int32 PacketLength = RawNtpPacket.HeaderLength;
+    public const Int32 PacketLength    = RawNtpPacket.HeaderLength;
+
+    /// <summary>
+    /// The shortest and the longest NTPv5 message behind a length (section 6.1).
+    /// </summary>
+    public const Int32 MinFramedLength = 48;
+    public const Int32 MaxFramedLength = 2047;
+
+
+    /// <summary>
+    /// The message behind its two octets of length, without checking its size: a test may want
+    /// to send a wrong one.
+    /// </summary>
+    public static Byte[] Frame(Byte[] message)
+    {
+
+        var framed = new Byte[2 + message.Length];
+        framed[0]  = (Byte) (message.Length >> 8);
+        framed[1]  = (Byte)  message.Length;
+        message.CopyTo(framed, 2);
+
+        return framed;
+
+    }
+
+
+    /// <summary>
+    /// Whether this first octet of a message begins a length: its bits VN (3 to 5) are 0.
+    /// </summary>
+    public static Boolean BeginsALength(Byte firstOctet)
+        => ((firstOctet >> 3) & 0x07) == 0;
+
+
+    /// <summary>
+    /// Read one message in either framing. Message is null where the stream ended before one
+    /// began; Error says what was wrong with what came instead of a whole one.
+    /// </summary>
+    public static async Task<(Byte[]? Message, Boolean Framed, String? Error)> ReadMessageAsync(Stream            stream,
+                                                                                                 CancellationToken cancellationToken)
+    {
+
+        var first = await ReadUpToAsync(stream, 1, cancellationToken);
+
+        if (first.Length == 0)
+            return (null, false, null);
+
+        if (!BeginsALength(first[0]))
+        {
+
+            var rest = await ReadUpToAsync(stream, PacketLength - 1, cancellationToken);
+
+            return rest.Length == PacketLength - 1
+                       ? ([ first[0], .. rest ], false, null)
+                       : (null, false, $"a bare message ended after {1 + rest.Length} of 48 octets");
+
+        }
+
+        var second = await ReadUpToAsync(stream, 1, cancellationToken);
+
+        if (second.Length == 0)
+            return (null, true, "the stream ended inside a length");
+
+        var length = (first[0] << 8) | second[0];
+
+        if (length is < MinFramedLength or > MaxFramedLength)
+            return (null, true, $"a length of {length}");
+
+        var message = await ReadUpToAsync(stream, length, cancellationToken);
+
+        return message.Length == length
+                   ? (message, true, null)
+                   : (null, true, $"a framed message ended after {message.Length} of {length} octets");
+
+    }
 
 
     /// <summary>
@@ -157,6 +236,36 @@ public sealed class RawNtpOverTlsConnection : IAsyncDisposable
     }
 
 
+    /// <summary>
+    /// Send one NTPv5 message behind its length, as section 6.1 has it, and read one message back
+    /// in either framing.
+    /// </summary>
+    public Task<(Byte[]? Message, Boolean Framed, String? Error)> ExchangeFramedAsync(Byte[]            message,
+                                                                                    TimeSpan?         timeout            = null,
+                                                                                    CancellationToken cancellationToken  = default)
+
+        => ExchangeRawAsync(RawNtpOverTls.Frame(message), timeout, cancellationToken);
+
+
+    /// <summary>
+    /// Send exactly these octets, and read one message back in either framing.
+    /// </summary>
+    public async Task<(Byte[]? Message, Boolean Framed, String? Error)> ExchangeRawAsync(Byte[]            octets,
+                                                                                       TimeSpan?         timeout            = null,
+                                                                                       CancellationToken cancellationToken  = default)
+    {
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout ?? TimeSpan.FromSeconds(10));
+
+        await Tls.WriteAsync(octets, cts.Token);
+        await Tls.FlushAsync(cts.Token);
+
+        return await RawNtpOverTls.ReadMessageAsync(Tls, cts.Token);
+
+    }
+
+
     public async ValueTask DisposeAsync()
     {
         try { await Tls.DisposeAsync(); } catch { }
@@ -179,7 +288,18 @@ public sealed record CapturedNtpOverTlsRequest(Byte[]        Bytes,
 {
 
     /// <summary>
-    /// Octets the client sent after the 48 of its request, while the connection was open.
+    /// Whether the request came behind a length (section 6.1): then <see cref="Bytes"/> is the
+    /// message without it.
+    /// </summary>
+    public Boolean          Framed                 { get; init; }
+
+    /// <summary>
+    /// The request read as NTPv5, where it came behind a length and parsed.
+    /// </summary>
+    public RawNtpV5Packet?  PacketV5               { get; init; }
+
+    /// <summary>
+    /// Octets the client sent after its request, while the connection was open.
     /// </summary>
     public Int32   OctetsAfterTheRequest  { get; set; }
 
@@ -323,6 +443,34 @@ public sealed class ScriptedNtpOverTlsServer : IAsyncDisposable
 
     #endregion
 
+    #region AnswerV5(Request, Tweak = null, ServerClockOffset = null)
+
+    /// <summary>
+    /// A correct NTPv5 response to an NTPv5 request, behind its length (section 6.1): that of
+    /// <see cref="RawNtpV5Responses.Answer"/> from a server whose clock is this machine's plus
+    /// <paramref name="serverClockOffset"/>. <paramref name="tweak"/> may change anything before
+    /// it is written; <paramref name="bare"/> leaves the length off.
+    /// </summary>
+    public static Byte[] AnswerV5(CapturedNtpOverTlsRequest  request,
+                                  Action<RawNtpV5Packet>?    tweak              = null,
+                                  TimeSpan?                  serverClockOffset  = null,
+                                  Boolean                    bare               = false)
+    {
+
+        var response = RawNtpV5Responses.Answer(request.PacketV5 ?? throw new InvalidOperationException("The request is no NTPv5 request behind a length."),
+                                                request.ReceivedAt + (serverClockOffset ?? TimeSpan.Zero),
+                                                DateTime.UtcNow    + (serverClockOffset ?? TimeSpan.Zero));
+
+        tweak?.Invoke(response);
+
+        var message  = response.Write();
+
+        return bare ? message : RawNtpOverTls.Frame(message);
+
+    }
+
+    #endregion
+
     #region (private) AcceptLoop() / Serve(Client)
 
     private async Task AcceptLoop()
@@ -376,19 +524,27 @@ public sealed class ScriptedNtpOverTlsServer : IAsyncDisposable
                                                     },
                                                     timeout.Token);
 
-                var bytes      = await RawNtpOverTls.ReadUpToAsync(tls, RawNtpOverTls.PacketLength, timeout.Token);
+                var (bytes, framed, error) = await RawNtpOverTls.ReadMessageAsync(tls, timeout.Token);
                 var receivedAt = DateTime.UtcNow;
 
-                if (bytes.Length == 0)
+                if (bytes is null)
+                {
+                    if (error is not null)
+                        lock (requestLock)
+                            failures.Add($"No whole request: {error}");
                     return;
+                }
 
                 var request    = new CapturedNtpOverTlsRequest(bytes,
-                                                               RawNtpReader.TryRead(bytes, out var packet, out _, RawNtpReadOptions.Lenient) ? packet : null,
+                                                               !framed && RawNtpReader.TryRead(bytes, out var packet, out _, RawNtpReadOptions.Lenient) ? packet : null,
                                                                receivedAt,
                                                                tls.SslProtocol,
                                                                tls.TargetHostName,
                                                                tls.NegotiatedApplicationProtocol.Protocol.Length > 0 ? tls.NegotiatedApplicationProtocol.ToString() : null,
-                                                               clientCertificateSubject);
+                                                               clientCertificateSubject) {
+                                     Framed    = framed,
+                                     PacketV5  = framed && RawNtpV5Packet.TryRead(bytes, out var packetV5, out _) ? packetV5 : null
+                                 };
 
                 lock (requestLock)
                     requests.Add(request);

@@ -372,8 +372,16 @@ a TLS connection instead of UDP datagrams, as [TR-03109-5](https://www.bsi.bund.
 (version 1.0, 2023-11-24) has it. On the wire it is the bare 48-octet header in either
 direction - no length prefix, no extension fields, no MAC - and chapter 6 says how the
 connection is made. Norn serves it on `NTSServer.NTPOverTLSPort`, under the certificate NTS-KE
-shows, and asks it with `NTPOverTLSClient`. There is no NTPv5 over TLS: the guideline knows
-NTPv4 alone.
+shows, and asks it with `NTPOverTLSClient`.
+
+NTPv5 is not the guideline's, which knows NTPv4 alone, but section 6.1 of the white paper
+[Secure Time Synchronization](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/README.md#61-ntpv5-over-tls):
+an NTPv5 message of draft-ietf-ntp-ntpv5 goes behind a big-endian uint16 of its length, 48 to
+2,047 octets, since a draft request is never just its header; NTPv4 stays bare. The first octet
+tells which - a length below 2,048 has the bits VN 0, which no NTP message has - so both share
+one connection, and the offer of § 12 of the draft travels in NTPv4 inside TLS. Norn's server
+answers NTPv5 there where `NTPv5` is enabled; its client asks with `QueryNTPv5`, or
+`QueryNegotiated` for `Versions` `v5, v4`.
 
 Both directions are held to it over the platform's own TLS (`SslStream`: SChannel on Windows,
 OpenSSL on Linux), never the BouncyCastle both ends of Norn run on, with this suite's NTP codec
@@ -392,12 +400,17 @@ against a scripted server that keeps what it was sent and answers what a test te
 | § 7.3.2.1 | The offset of the server's clock, and the maximum error `rootdelay/2 + rootdisp` | ✅ |
 | § 7.1.1 | A kiss is not processed: stratum 0 is no time | ✅ |
 | Table 7.1, note | Norn's server answers an ordinary and a minimized request alike: version 4, mode 4, the origin echoed, synchronized, no extension fields - and several on one connection | ✅ |
-| § 7.1.1, RFC 5905 § 9.2 | What is no client request of NTPv1 to NTPv4 - mode 1, 4 or 5, or an NTPv5 header - is not answered, and the connection ends | ✅ |
+| § 7.1.1, RFC 5905 § 9.2 | What is no client request - mode 1, 4 or 5 - is not answered, and the connection ends | ✅ |
 | TLS.Handshake.10, .180, .190 | TLS 1.2 and 1.3 on both ends, the fallback to 1.2 on both, nothing below 1.2; an RSA server key over TLS 1.2 gets an ECDHE_RSA suite | ✅ |
 | TLS.OpenHanSessionAsClient.30 | The client names the server by SNI, and sends none for a literal address | ✅ |
 | TLS.Handshake.130, .160 | An untrusted server certificate ends the handshake, before any request | ✅ |
 | Client certificates | A server told to judge them answers no client without one, over 1.2 and 1.3, and shows the validator the one it was given; the client shows its own where it is asked | ✅ |
 | ALPN | None needed, and none selected for a client that offers one | ✅ |
+| STS § 6.1, framing | An NTPv5 request goes behind its length and is answered behind it, as long as the request, over TLS 1.2 and 1.3, also by a server of NTS alone; a bare NTPv5 header, an NTPv4 header behind a length, another draft, a length of 47 or 16,384 get no answer; without NTPv5 the server answers none | ✅ |
+| STS § 6.1, one connection | The offer in bare NTPv4, NTPv5 behind a length, NTPv4 again: each answered in its own framing | ✅ |
+| STS § 6.1, the request | Norn's NTPv5 request names its draft and nothing else: a random client cookie, zero in what only a server fills, nothing after it | ✅ |
+| STS § 6.1, ProcessResponse | In NTPv5: mode .52, version .51 (and a bare answer), client cookie .30, flag *Unsynchronized* .50, transmit timestamp .40, 9 s .10, 1000 s .110; stratum 0 (§ 9.5) and another draft (§ 9.4); offset and maximum error | ✅ |
+| STS § 3.2.4, draft § 12 | The offer is echoed by a server of NTPv5 alone; the client offers in a request minimized but for the magic, changes to NTPv5 after the echo, stays with NTPv4 without one, and goes back to NTPv4 when NTPv5 goes unanswered | ✅ |
 
 What the guideline leaves open, Norn decides: the server answers as many requests as one
 connection brings and closes a connection silent for 30 s; the client sends one request per
