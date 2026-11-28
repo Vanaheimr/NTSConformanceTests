@@ -490,4 +490,63 @@ public class NTPv5ClientNtsKeTests
 
     #endregion
 
+    #region The cookies of one version are not sent in the other
+
+    /// <summary>
+    /// A key exchange that agreed to NTPv4 left keys and cookies for NTPv4: the client does not
+    /// put them into an NTPv5 request, even to a server that would take them. RFC 8915 § 4.1.2
+    /// has the client proceed with what was agreed, and the keys of NTPv5 being those of NTPv4
+    /// (§ 11, the exporter context of NTPv4) does not make NTPv5 agreed. Against Norn's server
+    /// the same is held by <see cref="NTPv5ClientAgainstNornTests"/>; here no server refuses,
+    /// so what refuses is the client.
+    /// </summary>
+    [Test]
+    public async Task AnNTPv4KeyExchange_IsNotUsedForAnNTPv5Query()
+    {
+
+        await using var harness = new NTPv5ClientHarness(NextProtocol: V4);
+
+        harness.Script = request => [ new ScriptedDatagram(harness.Sealed(request, TimeSpan.Zero)) ];
+
+        var result = await harness.Query(NTS: true);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success,          Is.False, "an NTPv5 query under a key exchange of NTPv4 succeeded");
+            Assert.That(result.ErrorCategory,    Is.EqualTo(NTSQueryErrorCategory.NTSKE), result.ErrorMessage);
+            Assert.That(harness.Server.Requests, Is.Empty, "a request reached the server");
+        });
+
+    }
+
+
+    /// <summary>
+    /// And the other way round: a key exchange that agreed to NTPv5 is no key exchange of NTPv4,
+    /// and its cookies go into no NTPv4 request. A station whose configuration goes from NTPv5
+    /// back to NTPv4 needs a key exchange of its own for NTPv4 - which is what the white paper
+    /// "Secure Time Synchronization for OCPP" asks of a client whose versions change.
+    /// </summary>
+    /// <remarks>
+    /// Found by this test: Norn checked this for NTPv5 only, and <c>QueryTime</c> took the
+    /// cookie of an NTPv5 key exchange into an NTPv4 request, which Norn's own server answered
+    /// with an NTS NAK and a server that does not bind its cookies to the protocol might have
+    /// answered. A key exchange that agreed to NTPv4 beside NTPv5 is still one of NTPv4.
+    /// </remarks>
+    [Test]
+    public async Task AnNTPv5KeyExchange_IsNotUsedForAnNTPv4Query()
+    {
+
+        await using var harness = new NTPv5ClientHarness(NextProtocol: V5);
+
+        var result = await harness.Client.QueryTime(NTSKEResponse: harness.KeyExchange, Timeout: TimeSpan.FromSeconds(2));
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success,          Is.False, "an NTPv4 query under a key exchange of NTPv5 succeeded");
+            Assert.That(result.ErrorCategory,    Is.EqualTo(NTSQueryErrorCategory.NTSKE), result.ErrorMessage);
+            Assert.That(harness.Server.Requests, Is.Empty, "an NTPv4 request with a cookie of NTPv5 reached the server");
+        });
+
+    }
+
+    #endregion
+
 }

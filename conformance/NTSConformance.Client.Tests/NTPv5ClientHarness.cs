@@ -78,7 +78,8 @@ internal sealed class NTPv5ClientHarness : IAsyncDisposable
     public NTPv5ClientHarness(Int32            CookieCount         = 8,
                               DateTimeOffset?  Now                 = null,
                               UInt64?          OwnReferenceId      = null,
-                              NTPv5InterleavedAssociation? Interleaved = null)
+                              NTPv5InterleavedAssociation? Interleaved = null,
+                              UInt16           NextProtocol        = 0x8001)
     {
 
         Server       = new ScriptedNtpV5Server(request => Script(request));
@@ -92,7 +93,7 @@ internal sealed class NTPv5ClientHarness : IAsyncDisposable
 
         KeyExchange  = new NTSKE_Response(
                            [
-                               new NTSKE_Record(true, NTSKE_RecordTypes.NTSNextProtocolNegotiation, [ 0x80, 0x01 ]),
+                               new NTSKE_Record(true, NTSKE_RecordTypes.NTSNextProtocolNegotiation, [ (Byte) (NextProtocol >> 8), (Byte) NextProtocol ]),
                                new NTSKE_Record(true, NTSKE_RecordTypes.AEADAlgorithmNegotiation,   [ 0x00, (Byte) Aead ]),
                                .. Cookies.Select(cookie => new NTSKE_Record(false, NTSKE_RecordTypes.NewCookieForNTPv4, cookie)),
                                NTSKE_Record.NTPv4ServerNegotiation(System.Text.Encoding.ASCII.GetBytes("127.0.0.1")),

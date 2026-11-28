@@ -41,11 +41,11 @@ makes the negative tests possible at all.
 
 ## Results
 
-The suite found **21 RFC deviations**, including one critical: NTS cookies were neither
+The suite found **22 RFC deviations**, including one critical: NTS cookies were neither
 encrypted nor authenticated, exposing both session keys on the wire and allowing any forged
-cookie to be accepted. Twenty of them are fixed in `libs/Norn`, each with a test that failed
+cookie to be accepted. Twenty-one of them are fixed in `libs/Norn`, each with a test that failed
 first and now guards against regression; the reasoning for each is in the commit that fixed it.
-The twenty-first is open, and is described below.
+One is open, and is described below.
 
 Two were reachable only from outside Norn — its own client and GnuTLS were lenient in exactly
 the places it was wrong — which is why the interop projects exist and not only the conformance
@@ -68,8 +68,8 @@ means demobilizing and sending nothing more. A hardening, and a deviation from a
 same. It is pinned as this suite's `KnownIssue`, in
 `OnAnNtsAssociation_AnUnauthenticatedDenyOrRstr_StillStopsTheClient`.
 
-Verified state on 25 November 2026, on .NET 11: **917 tests green** in the hermetic gate (Norn's
-own 326 included), and one open deviation, the `KnownIssue` above. The one before it,
+Verified state on 28 November 2026, on .NET 11: **1606 tests green** in the hermetic gate (Norn's
+own 507 included), and one open deviation, the `KnownIssue` above. The one before it,
 AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
 
@@ -342,7 +342,7 @@ ignore all invalid responses and accept only the first valid response"). Each ch
 out of Norn in turn, and 20 of 23 removals failed a test. Three did not because they change
 nothing: a flag the client does not know is one it did not set, a correction too big to be
 represented makes delay_c negative, and the §12 echo is checked twice. Of the key exchange
-for NTPv5, ten checks of client and server were taken out the same way, of the interleaved
+for NTPv5, eleven checks of client and server were taken out the same way, of the interleaved
 mode seven, and of the fields a response brings nine; each failed a test.
 
 | Draft | Focus — Norn as NTPv5 client | |
@@ -362,6 +362,8 @@ mode seven, and of the fields a response brings nine; each failed a test.
 | §11, RFC 8915 §4.1.2 | The key exchange, over TLS and over SSH: NTPv5 offered before NTPv4 in one critical record, the draft named in record `0x4001`, not critical and unterminated; NTPv4 alone and no draft without NTPv5. NTPv5 proceeded with where it is among what was agreed, alone or beside NTPv4 in either order, NTPv4 where it is not; nothing agreed, a protocol not offered — alone or beside one that was — and NTPv5 to a client that did not offer it refused; an echoed `0x4001` ignored | ✅ |
 | §11, SSH Key Binding 1.2 §5.4 | Over SSH the keys of NTPv5 those of NTPv4's context `0x0000`, from the Transported Secret and from the SSH Exporter, not those of `0x8001`; and taken for NTPv5: a scripted server that answers only a request under the keys derived here, and seals under them, is queried and authenticated | ✅ |
 | §11 | Against Norn's server: NTPv5 agreed and two authenticated NTPv5 queries, over TLS and over SSH with either method; NTPv4 for a client or a server without NTPv5, its NTPv4 query authenticated and an NTPv5 query refused before it is sent | ✅ |
+| §11, RFC 8915 §4.1.2 | The cookies of one version not in the other: under a key exchange of NTPv4 no NTPv5 request, even to a scripted server that would answer it | ✅ |
+| §11, RFC 8915 §4.1.2 | And under a key exchange of NTPv5 alone no NTPv4 request, which Norn's `QueryTime` sent with the NTPv5 cookie until this test | ✅ |
 
 ### NTP over TLS — BSI TR-03109-5 chapter 7
 
