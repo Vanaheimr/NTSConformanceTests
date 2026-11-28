@@ -17,7 +17,9 @@ what is planned, and what is deliberately out of scope. It also recomputes the t
 the specification of the **SSH Key Binding** record, the key derivation of NTS-KE over SSH,
 holds Norn's and Hermod's derivation to them, and drives the record on the wire against Norn's
 server and client over SSH — see
-[NTS-KE over SSH](#nts-ke-over-ssh--the-ssh-key-binding-record).
+[NTS-KE over SSH](#nts-ke-over-ssh--the-ssh-key-binding-record). NTPv4 and NTPv5 themselves over
+SSH, section 10 of the same white paper, are driven against both as well — see
+[NTP over SSH](#ntp-over-ssh--section-10-of-the-white-paper).
 
 ## Why a second implementation
 
@@ -240,6 +242,29 @@ has assigned it.
 | §4.2, §5 | The client: aborts on no record, two, a method it did not offer, and Method Data of another length, as a protocol error and not the server's; takes an Error response as the server's error; derives the keys of §5.3 from the secret of a response, and those of the server end of the connection from its nonce | ✅ |
 | §4.1, §4.2, §6.5 | Over TLS: the server answers the record with Unrecognized Critical Record, through .NET's TLS; the client neither sends it nor accepts it | ✅ |
 
+### NTP over SSH — section 10 of the white paper
+
+Section 10 of
+[NTS Key Establishment over SSH](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/NTS-over-SSH/README.md#10-ntp-over-ssh)
+carries NTP itself over SSH: NTPv4 and NTPv5 messages in the channel of the subsystem
+`ntp@open.charging.cloud`, each behind a two-octet length, and no NTS, since the channel
+authenticates the server and protects every message. `RawNtpOverSsh` frames and reads the stream
+from the text of section 10.3 and can lie about a length; the messages come from the suite's own
+codecs. `NtpOverSshServerTests` sends them to Norn's SSH listener, which is one of NTS alone on
+UDP, so every answer in the channel is also the proof that a plain request is answered there.
+`ClientNtpOverSshTests` answers Norn's client from `ScriptedNtpOverSshServer`, Hermod's SSH server
+with a script in the subsystem.
+
+| Section | Focus | |
+|---|---|:--:|
+| §10.2 | The subsystem under its name, without a version; `ntp/1@…`, `ntp4@…` and `ntp` refused; refused altogether by a server that does not offer it, which still serves NTS-KE on the same connection; the client's refusal an error of its own | ✅ |
+| §10.3 | Server: a request written octet by octet, three in one write, and one of 1,280 octets read; client: an answer written octet by octet read; every request behind a length that is its own, one message per query | ✅ |
+| §10.4 | NTPv4 and NTPv5 answered in their versions, also in one channel; a plain request answered by a server that answers only NTS on UDP, where the same request goes unanswered; a request of another draft and messages of modes 1, 4 and 5 passed over, the channel staying; answers in the order of the requests; the offer of draft §12 echoed in NTPv4, and Norn's client changing to NTPv5 on the echo and staying on NTPv4 without it; the RATE kiss sent by the rate limiter and taken by the client as a kiss | ✅ |
+| §10.4 | The client: an answer to another request (origin in NTPv4, client cookie in NTPv5) passed over for the one that matches, and the late answer of a query that timed out not taken for the next one | ✅ |
+| §10.5 | Exit-status 1 and the end of the channel for lengths 0, 1 and 47, for a length above what the server reads, without waiting for it, and for a message cut off by the EOF; exit-status 0 for the client's EOF, after the answer; a new channel served on the connection after a protocol error; the client's close an EOF to the server; a channel the server ended failing the query at once, not after its timeout, and the next one without sending it; a length below 48 from the server ending the channel | ✅ |
+| §10.6 | T2 and T3 between T1 and T4 of one clock; the shortest delay of twenty exchanges on loopback below 4 ms, which a T2 read 5 ms late does not meet | ✅ |
+| §10.8 | Two NTP channels per connection: a third ended at once with exit-status 1, and a channel served again once one of the two is closed | ✅ |
+
 ### Transport and PKI
 
 | RFC | Focus | |
@@ -461,6 +486,8 @@ src/NTSConformance.Core/                 the harness
                                          scripted server that keeps what the client sent, both
                                          also over SSH, and HKDF and the key derivation of
                                          NTS-KE over SSH
+  RawNtpOverSsh/                         NTP over SSH from section 10.3 of the white paper, and a
+                                         scripted server in its subsystem
   Fixtures/                              Norn (with an SSH listener where asked), chronyd and ntp5-exp server
                                          fixtures, chrony-ntp5 and ntp5-exp as clients, certificates, DebugX capture
   TestClock.cs                           a TimeProvider the test controls: frozen, or displaced
@@ -474,8 +501,9 @@ conformance/
   NTSConformance.NTSKE.Tests/            RFC 8915 §4 records, server negotiation, warnings, certificates,
                                          the SSH Key Binding record against the server
   NTSConformance.Client.Tests/           what the client must refuse, which clock it reads, where its query goes,
-                                         the SSH Key Binding record against the client
-  NTSConformance.Server.Tests/           end-to-end, plain NTP, header fields, listen address, clock, interleaved mode, NTPv5
+                                         the SSH Key Binding record and NTP over SSH against the client
+  NTSConformance.Server.Tests/           end-to-end, plain NTP, header fields, listen address, clock, interleaved mode, NTPv5,
+                                         NTP over SSH
   NTSConformance.Cookies.Tests/          RFC 8915 §6 — opacity, forgery, rotation
   NTSConformance.CLI.Tests/              the `norn` executable, run as a process
 interop/

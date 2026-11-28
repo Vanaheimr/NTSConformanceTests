@@ -121,6 +121,12 @@ public sealed class NornServerFixture : IAsyncDisposable
     /// Whether the server answers a request without NTS at all. On by default, as in the server
     /// itself; off makes it a server of NTS alone.
     /// </param>
+    /// <param name="ntpOverSsh">
+    /// Whether the SSH listener offers NTP over SSH as well, the subsystem
+    /// <c>ntp@open.charging.cloud</c>. Off by default, as in the server itself; needs an
+    /// <paramref name="sshClientKey"/>.
+    /// </param>
+    /// <param name="ntpOverSshIdleTimeout">How long an NTP channel may be idle; never below the server's least.</param>
     /// <remarks>
     /// That combination is the whole of RFC 8915 § 4.1.8's default: "If no record of this type
     /// is sent, the client SHALL assume a default of 123." It looked for a while as though
@@ -144,7 +150,9 @@ public sealed class NornServerFixture : IAsyncDisposable
                                                     ISshHostKey?     sshClientKey                  = null,
                                                     NTPAccessList?   accessList                    = null,
                                                     NTPv5Support     ntpv5                         = NTPv5Support.Disabled,
-                                                    Boolean          plainNtp                      = true)
+                                                    Boolean          plainNtp                      = true,
+                                                    Boolean          ntpOverSsh                    = false,
+                                                    TimeSpan?        ntpOverSshIdleTimeout         = null)
 
         => FreePort.WithFreePorts(async (tcpPort, udpPort) => {
 
@@ -177,6 +185,8 @@ public sealed class NornServerFixture : IAsyncDisposable
                                 AccessList:                    accessList,
                                 NTPv5:                         ntpv5,
                                 PlainNTP:                      plainNtp,
+                                NTPOverSSH:                    ntpOverSsh,
+                                NTPOverSSHIdleTimeout:         ntpOverSshIdleTimeout,
                                 SupportedAEADAlgorithms:       aeadAlgorithms,
                                 SSHPort:                       sshPort,
                                 SSHAuthenticator:              sshClientKey is null
