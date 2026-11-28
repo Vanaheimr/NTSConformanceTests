@@ -79,7 +79,7 @@ internal sealed class NTPv5ClientHarness : IAsyncDisposable
                               DateTimeOffset?  Now                 = null,
                               UInt64?          OwnReferenceId      = null,
                               NTPv5InterleavedAssociation? Interleaved = null,
-                              UInt16           NextProtocol        = 0x8001)
+                              UInt16[]?        NextProtocols       = null)
     {
 
         Server       = new ScriptedNtpV5Server(request => Script(request));
@@ -91,9 +91,15 @@ internal sealed class NTPv5ClientHarness : IAsyncDisposable
 
         var port     = Server.Port.ToUInt16();
 
+        // The protocols agreed to, in their order; none at all leaves the record out.
+        var agreed   = NextProtocols ?? [ 0x8001 ];
+
         KeyExchange  = new NTSKE_Response(
                            [
-                               new NTSKE_Record(true, NTSKE_RecordTypes.NTSNextProtocolNegotiation, [ (Byte) (NextProtocol >> 8), (Byte) NextProtocol ]),
+                               .. agreed.Length > 0
+                                      ? new[] { new NTSKE_Record(true, NTSKE_RecordTypes.NTSNextProtocolNegotiation,
+                                                                 agreed.SelectMany(protocol => new[] { (Byte) (protocol >> 8), (Byte) protocol }).ToArray()) }
+                                      : [],
                                new NTSKE_Record(true, NTSKE_RecordTypes.AEADAlgorithmNegotiation,   [ 0x00, (Byte) Aead ]),
                                .. Cookies.Select(cookie => new NTSKE_Record(false, NTSKE_RecordTypes.NewCookieForNTPv4, cookie)),
                                NTSKE_Record.NTPv4ServerNegotiation(System.Text.Encoding.ASCII.GetBytes("127.0.0.1")),

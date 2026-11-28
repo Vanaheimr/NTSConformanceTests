@@ -504,7 +504,7 @@ public class NTPv5ClientNtsKeTests
     public async Task AnNTPv4KeyExchange_IsNotUsedForAnNTPv5Query()
     {
 
-        await using var harness = new NTPv5ClientHarness(NextProtocol: V4);
+        await using var harness = new NTPv5ClientHarness(NextProtocols: [ V4 ]);
 
         harness.Script = request => [ new ScriptedDatagram(harness.Sealed(request, TimeSpan.Zero)) ];
 
@@ -535,7 +535,7 @@ public class NTPv5ClientNtsKeTests
     public async Task AnNTPv5KeyExchange_IsNotUsedForAnNTPv4Query()
     {
 
-        await using var harness = new NTPv5ClientHarness(NextProtocol: V5);
+        await using var harness = new NTPv5ClientHarness(NextProtocols: [ V5 ]);
 
         var result = await harness.Client.QueryTime(NTSKEResponse: harness.KeyExchange, Timeout: TimeSpan.FromSeconds(2));
 
@@ -543,6 +543,66 @@ public class NTPv5ClientNtsKeTests
             Assert.That(result.Success,          Is.False, "an NTPv4 query under a key exchange of NTPv5 succeeded");
             Assert.That(result.ErrorCategory,    Is.EqualTo(NTSQueryErrorCategory.NTSKE), result.ErrorMessage);
             Assert.That(harness.Server.Requests, Is.Empty, "an NTPv4 request with a cookie of NTPv5 reached the server");
+        });
+
+    }
+
+
+    /// <summary>
+    /// What the refusal above must not take with it: a key exchange that agreed to NTPv4
+    /// beside NTPv5, in either order, is one of NTPv4 as well - RFC 8915 § 4.1.2 lets the
+    /// client "proceed with one or more of them", and a monitoring engine asked to measure in
+    /// NTPv4 first does - and a response without a Next Protocol record is read as NTPv4. The
+    /// NTPv4 request is sent, with the cookie of the exchange.
+    /// </summary>
+    [TestCase(new[] { V4, V5 }, TestName = "AnNTPv4AndNTPv5KeyExchange_IsUsedForAnNTPv4Query_NTPv4First")]
+    [TestCase(new[] { V5, V4 }, TestName = "AnNTPv4AndNTPv5KeyExchange_IsUsedForAnNTPv4Query_NTPv5First")]
+    [TestCase(new UInt16[0],    TestName = "AKeyExchangeWithoutANextProtocolRecord_IsUsedForAnNTPv4Query")]
+    public async Task AKeyExchangeOfNTPv4_IsUsedForAnNTPv4Query(UInt16[] Agreed)
+    {
+
+        await using var harness = new NTPv5ClientHarness(NextProtocols: Agreed);
+
+        var result   = await harness.Client.QueryTime(NTSKEResponse: harness.KeyExchange, Timeout: TimeSpan.FromSeconds(1));
+        var requests = harness.Server.Requests;
+
+        Assert.Multiple(() => {
+
+            Assert.That(result.ErrorCategory, Is.Not.EqualTo(NTSQueryErrorCategory.NTSKE), result.ErrorMessage);
+            Assert.That(requests,             Has.Count.EqualTo(1), "the NTPv4 request");
+
+            if (requests.Count == 1)
+            {
+
+                var octets = requests[0].Octets;
+
+                Assert.That((octets[0] >> 3) & 0x07, Is.EqualTo(4), "version 4");
+                Assert.That(octets[0] & 0x07,        Is.EqualTo(3), "mode 3");
+
+                // RFC 8915 § 5.4: the NTS Cookie extension field, type 0x0204, carrying one of
+                // the cookies of the exchange.
+                var cookie = false;
+
+                for (var offset = 48; offset + 4 <= octets.Length; )
+                {
+
+                    var type   = (octets[offset]     << 8) | octets[offset + 1];
+                    var length = (octets[offset + 2] << 8) | octets[offset + 3];
+
+                    if (length < 4 || offset + length > octets.Length)
+                        break;
+
+                    if (type == 0x0204)
+                        cookie = harness.Cookies.Any(c => octets.AsSpan(offset + 4, length - 4).StartsWith(c));
+
+                    offset += length;
+
+                }
+
+                Assert.That(cookie, Is.True, "a cookie of the exchange in its NTS Cookie field");
+
+            }
+
         });
 
     }

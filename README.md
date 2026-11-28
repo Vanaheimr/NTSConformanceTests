@@ -43,9 +43,9 @@ makes the negative tests possible at all.
 
 The suite found **22 RFC deviations**, including one critical: NTS cookies were neither
 encrypted nor authenticated, exposing both session keys on the wire and allowing any forged
-cookie to be accepted. Twenty-one of them are fixed in `libs/Norn`, each with a test that failed
-first and now guards against regression; the reasoning for each is in the commit that fixed it.
-One is open, and is described below.
+cookie to be accepted. All of them are fixed in `libs/Norn`, each with a test that failed first
+and now guards against regression; the reasoning for each is in the commit that fixed it. The
+last one to be fixed was deliberate on Norn's side, and is described below.
 
 Two were reachable only from outside Norn — its own client and GnuTLS were lenient in exactly
 the places it was wrong — which is why the interop projects exist and not only the conformance
@@ -59,18 +59,24 @@ has always done. The same server then found a third of the same kind: the client
 algorithm it had never offered, which is a §4.1.5 violation by the peer and, on this side, the
 quiet undoing of the only setting that lets a deployment choose its primitives.
 
-The open one is deliberate on Norn's side. Since November 2026 Norn answers a `DENY` or `RSTR`
-kiss on an NTS association that carries no valid authenticator with a pause of about two hours,
-not with the end of the association: anyone who saw the request could have written such a kiss.
-RFC 8915 §5.7 names one check a kiss on an NTS association has to pass, the Unique Identifier,
-and once it has, the client "MUST comply with Section 7.4 of RFC 5905", which for these two codes
-means demobilizing and sending nothing more. A hardening, and a deviation from a MUST all the
-same. It is pinned as this suite's `KnownIssue`, in
-`OnAnNtsAssociation_AnUnauthenticatedDenyOrRstr_StillStopsTheClient`.
+For a while in November 2026 Norn answered a `DENY` or `RSTR` kiss on an NTS association that
+carries no valid authenticator with a pause of about two hours, not with the end of the
+association: anyone who saw the request could have written such a kiss. RFC 8915 §5.7 names one
+check a kiss on an NTS association has to pass, the Unique Identifier, and once it has, the
+client "MUST comply with Section 7.4 of RFC 5905", which for these two codes means demobilizing
+and sending nothing more. A hardening, and a deviation from a MUST all the same, which this suite
+pinned as a `KnownIssue` in `OnAnNtsAssociation_AnUnauthenticatedDenyOrRstr_StillStopsTheClient`.
+Norn now ends the association, its keys and cookies with it, and keeps the hardening where §5.7
+allows it: "A client MAY automatically rerun the NTS-KE protocol upon forced disassociation",
+rate limited. A new key exchange makes a new association after the backoff of §4.2 — two hours
+at first, 1.5 times as long each time after, at least ten seconds and at most five days, and not
+reset before the new association has been answered. A forged kiss costs the client one pause; a
+server that means it is asked less and less often; an authenticated kiss ends the association
+for good.
 
-Verified state on 28 November 2026, on .NET 11: **1606 tests green** in the hermetic gate (Norn's
-own 507 included), and one open deviation, the `KnownIssue` above. The one before it,
-AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
+Verified state on 28 November 2026, on .NET 11: **1659 tests green** in the hermetic gate (Norn's
+own 523 included), and no open deviation. The one before the last, AES-128-GCM-SIV against
+chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
 
 Interoperability is confirmed against five independent implementations, in every direction:
@@ -140,7 +146,8 @@ RFC says — a row is ✅ only when a test here would fail if the behaviour regr
 | 5905 §7.3 | Server clock characteristics: stratum 1 with `LOCL`, root delay and dispersion never falsely zero, precision from the server's own measured resolution | ✅ |
 | 5905 §7.4 | Kiss-o'-Death: stratum 0 with a readable kiss code, and never in answer to a plain NTP request | ✅ |
 | 5905 §7.4, 8633 §5.4 | Acting on a kiss code: `DENY` and `RSTR` demobilize the association, every `RATE` slows the client at once and again with each further kiss, never past poll 13, `X…` and unrecognized codes change nothing — and a kiss is believed only if it echoes the request | ✅ |
-| 8915 §5.7 | On an NTS association, a `DENY` or `RSTR` that passed the Unique Identifier check demobilizes it whether or not it carried an authenticator. Norn demobilizes on an authenticated one and only pauses on the other | ❌ |
+| 8915 §5.7 | On an NTS association, a `DENY` or `RSTR` that passed the Unique Identifier check demobilizes it whether or not it carried an authenticator, and no setting ignores it | ✅ |
+| 8915 §5.7, §4.2 | After one without an authenticator a new key exchange may make a new association: not at once, not before ten seconds, only one begun as such and only after it succeeded; the retries back off by 1.5, failed ones too, up to five days, and are not reset before the new association is answered. After an authenticated one, none — and a forged kiss after it does not open the way | ✅ |
 | 8633 §5.4 | Server-side rate limiting: a token bucket per address that admits an `iburst`, a `RATE` kiss carrying the poll interval the server will serve, the kisses throttled per address and globally so a spoofed flood cannot be reflected, one in four refusals answered all the same at random so a flood under a client's address cannot shut the client out, and the state capped in memory and in the cost of enforcing the cap | ✅ |
 | 8633 §5.4 | And chronyd adopts the exact poll exponent Norn's kiss asks for, having read the packet with none of Norn's code | ✅ |
 | 8633 §5.1 | An access list on who may query at all, everyone by default. A denied address gets no NTP answer and no kiss, because the list is asked before the rate limiter. Its NTS-KE connection is closed before the TLS handshake, and its SSH connection before the version exchange, so it never sees the host key. Cookies obtained from an allowed address do not get it answered either. The most specific network decides, and an IPv4 network matches an IPv4 client on a dual-stack socket, both where it allows and where it denies | ✅ |
@@ -363,7 +370,7 @@ mode seven, and of the fields a response brings nine; each failed a test.
 | §11, SSH Key Binding 1.2 §5.4 | Over SSH the keys of NTPv5 those of NTPv4's context `0x0000`, from the Transported Secret and from the SSH Exporter, not those of `0x8001`; and taken for NTPv5: a scripted server that answers only a request under the keys derived here, and seals under them, is queried and authenticated | ✅ |
 | §11 | Against Norn's server: NTPv5 agreed and two authenticated NTPv5 queries, over TLS and over SSH with either method; NTPv4 for a client or a server without NTPv5, its NTPv4 query authenticated and an NTPv5 query refused before it is sent | ✅ |
 | §11, RFC 8915 §4.1.2 | The cookies of one version not in the other: under a key exchange of NTPv4 no NTPv5 request, even to a scripted server that would answer it | ✅ |
-| §11, RFC 8915 §4.1.2 | And under a key exchange of NTPv5 alone no NTPv4 request, which Norn's `QueryTime` sent with the NTPv5 cookie until this test | ✅ |
+| §11, RFC 8915 §4.1.2 | And under a key exchange of NTPv5 alone no NTPv4 request, which Norn's `QueryTime` sent with the NTPv5 cookie until this test; under one of NTPv4 beside NTPv5, in either order, or one without a Next Protocol record, the NTPv4 request with a cookie of the exchange | ✅ |
 
 ### NTP over TLS — BSI TR-03109-5 chapter 7
 
@@ -539,9 +546,8 @@ Everything that needs no network and no WSL — this is the gate, and it must st
 dotnet test NTSConformanceTests.slnx --filter "TestCategory!=Online&TestCategory!=WSL&TestCategory!=KnownIssue"
 ```
 
-Include anything tagged `KnownIssue`. One deviation is at present, the unauthenticated
-`DENY`/`RSTR` under [Results](#results), and its two tests fail, as they should until Norn
-conforms:
+Include anything tagged `KnownIssue`. None is at present; a deviation found later is tagged so,
+and its tests fail as they should until Norn conforms:
 
 ```bash
 dotnet test NTSConformanceTests.slnx --filter "TestCategory!=Online&TestCategory!=WSL"
@@ -594,7 +600,7 @@ dotnet run --project libs/Norn/NornCLI -- serve --port 12123 --ke-port 14460 --l
 | `WSL` | Needs chrony / ntpd-rs / gnutls — inside WSL on Windows, installed natively on GNU/Linux |
 | `Loopback` | Drives a real in-process Norn server over loopback |
 | `Slow` | Runs longer than about five seconds |
-| `KnownIssue` | Pins an open defect — one at present, see [Results](#results) |
+| `KnownIssue` | Pins an open defect — none at present, see [Results](#results) |
 
 Tests whose prerequisites are missing call `Assert.Ignore` with the command needed to
 satisfy them, rather than failing.

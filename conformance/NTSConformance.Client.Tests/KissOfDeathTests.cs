@@ -422,22 +422,18 @@ public class KissOfDeathTests
     /// is not among the conditions.
     /// </para>
     /// <para>
-    /// Norn asks for more on purpose (Norn ff0fef7, c822ba8): without an authenticator the kiss
-    /// could have been written by anyone who saw the request, so it costs one pause of
-    /// <see cref="NTPServerAccessState.UnauthenticatedDenyPause"/>, about two hours by default,
-    /// and then the client asks again. That is a defensible hardening and a deviation from a MUST
-    /// all the same, which is what this category records. <see cref="NTPServerAccessState.Apply"/>
-    /// only ever sees kisses the client has already accepted, so the Unique Identifier check of
-    /// § 5.7 is taken as passed here.
-    /// </para>
-    /// <para>
-    /// Setting <c>UnauthenticatedDenyPause</c> does not close the gap: zero ignores the kiss
-    /// entirely, and any other value still resumes.
+    /// Norn paused instead, for about two hours, and then asked the same association again
+    /// (Norn ff0fef7, c822ba8): without an authenticator the kiss could have been written by
+    /// anyone who saw the request. A defensible hardening and a deviation from a MUST all the
+    /// same, which this suite pinned as a known issue until Norn ended the association as § 7.4 a
+    /// says, and kept the hardening where § 5.7 allows it: a new key exchange after the backoff
+    /// of § 4.2 (the tests below). <see cref="NTPServerAccessState.Apply"/> only ever sees kisses
+    /// the client has already accepted, so the Unique Identifier check of § 5.7 is taken as
+    /// passed here.
     /// </para>
     /// </remarks>
     [TestCase("DENY")]
     [TestCase("RSTR")]
-    [Category(TestCategories.KnownIssue)]
     public void OnAnNtsAssociation_AnUnauthenticatedDenyOrRstr_StillStopsTheClient(String Code)
     {
 
@@ -456,6 +452,171 @@ public class KissOfDeathTests
                         Is.False,
                         "§ 7.4 a: \"stop sending packets to that server\" — not for a pause, for good");
 
+        });
+
+    }
+
+
+    /// <summary>
+    /// After an unauthenticated "DENY" or "RSTR" on an NTS association, a new key exchange may
+    /// make a new association - not at once, and only one that was begun as such.
+    /// </summary>
+    /// <remarks>
+    /// RFC 8915 § 5.7: "A client MAY automatically rerun the NTS-KE protocol upon forced
+    /// disassociation from an NTP server. In that case, it MUST avoid quickly looping between
+    /// the NTS-KE and NTP servers by rate limiting the retries." § 4.2 has the client wait at
+    /// least ten seconds. The old association is not asked again in between, and the new one
+    /// only once its key exchange has succeeded.
+    /// </remarks>
+    [TestCase("DENY")]
+    [TestCase("RSTR")]
+    public void OnAnNtsAssociation_AfterAnUnauthenticatedDenyOrRstr_ANewKeyExchangeMayFollow_NotAtOnce(String Code)
+    {
+
+        var state = new NTPServerAccessState();
+
+        state.Apply(new NTPKissOfDeath(Code, 4), Now, NTPKissTrust.Unauthenticated);
+
+        var notBefore = state.KeyExchangeNotBefore;
+
+        Assert.Multiple(() => {
+
+            Assert.That(notBefore, Is.Not.Null, "§ 5.7 allows a rerun after a forced disassociation");
+            Assert.That(notBefore!.Value - Now,
+                        Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(10)),
+                        "§ 4.2: an initial and minimum retry interval of 10 seconds");
+
+            Assert.That(state.MayRerunKeyExchange(notBefore.Value - TimeSpan.FromTicks(1)), Is.False, "§ 5.7: no quick loop");
+            Assert.That(state.MayRerunKeyExchange(notBefore.Value),                         Is.True);
+
+            Assert.That(state.RecordKeyExchange(notBefore.Value), Is.False,
+                        "a key exchange not begun as a rerun makes no new association");
+
+        });
+
+        Assert.That(state.TryBeginKeyExchangeRerun(notBefore!.Value), Is.True);
+
+        Assert.Multiple(() => {
+            Assert.That(state.MayQuery(notBefore.Value),          Is.False, "nothing to the server before the key exchange has succeeded");
+            Assert.That(state.RecordKeyExchange(notBefore.Value), Is.True,  "the new association");
+            Assert.That(state.MayQuery(notBefore.Value),          Is.True);
+        });
+
+    }
+
+
+    /// <summary>
+    /// The retries back off: each wait longer than the one before, by the base of 1.5, never
+    /// longer than five days, and not reset before a new association has been answered.
+    /// </summary>
+    /// <remarks>
+    /// RFC 8915 § 4.2: "Clients SHOULD use exponential backoff, with an initial and minimum
+    /// retry interval of 10 seconds, a maximum retry interval of 5 days, and a base of 1.5", and
+    /// "MUST NOT reset the retry interval until they have performed a successful key
+    /// establishment with the NTS-KE server, followed by a successful use of the negotiated Next
+    /// Protocol with the keys and data established during that transaction". A server that
+    /// answers every new association with another unauthenticated "DENY" is asked less and less
+    /// often; a key exchange that succeeds is not yet a use of it.
+    /// </remarks>
+    [Test]
+    public void OnAnNtsAssociation_TheRetriesBackOff_AsRFC8915Section4_2Says()
+    {
+
+        var state = new NTPServerAccessState();
+        var t     = Now;
+        var waits = new List<TimeSpan>();
+
+        for (var i = 0; i < 40; i++)
+        {
+
+            state.Apply(new NTPKissOfDeath("DENY", 4), t, NTPKissTrust.Unauthenticated);
+
+            var notBefore = state.KeyExchangeNotBefore!.Value;
+            waits.Add(notBefore - t);
+            t = notBefore;
+
+            Assert.That(state.TryBeginKeyExchangeRerun(t), Is.True);
+            Assert.That(state.RecordKeyExchange(t),        Is.True);
+
+        }
+
+        Assert.Multiple(() => {
+
+            Assert.That(waits[1].TotalSeconds / waits[0].TotalSeconds, Is.EqualTo(1.5).Within(1e-9), "a base of 1.5");
+            Assert.That(waits[2].TotalSeconds / waits[1].TotalSeconds, Is.EqualTo(1.5).Within(1e-9));
+            Assert.That(waits,      Is.Ordered,                                            "never shorter than the one before");
+            Assert.That(waits,      Has.All.LessThanOrEqualTo(TimeSpan.FromDays(5)),       "§ 4.2: at most 5 days");
+            Assert.That(waits[^1],  Is.EqualTo(TimeSpan.FromDays(5)),                      "and there in the end");
+
+        });
+
+        // A failed key exchange is a retry like any other.
+        state.Apply(new NTPKissOfDeath("DENY", 4), t, NTPKissTrust.Unauthenticated);
+        t = state.KeyExchangeNotBefore!.Value;
+        Assert.That(state.TryBeginKeyExchangeRerun(t),      Is.True);
+        Assert.That(state.MayRerunKeyExchange(t.AddDays(4)), Is.False, "a failed rerun is followed by the full backoff");
+
+        // Only an answer under a new association resets it.
+        t = state.KeyExchangeNotBefore!.Value;
+        Assert.That(state.TryBeginKeyExchangeRerun(t), Is.True);
+        Assert.That(state.RecordKeyExchange(t),        Is.True);
+        state.RecordAnswer();
+
+        state.Apply(new NTPKissOfDeath("DENY", 4), t, NTPKissTrust.Unauthenticated);
+
+        Assert.That(state.KeyExchangeNotBefore!.Value - t, Is.EqualTo(waits[0]), "back to the first wait");
+
+    }
+
+
+    /// <summary>
+    /// However the first wait is set, the kiss is complied with and the wait is at least ten
+    /// seconds: a setting of zero, which once had Norn ignore such a kiss, is not a way around
+    /// § 5.7 or § 4.2.
+    /// </summary>
+    [TestCase(0.0)]
+    [TestCase(1.0)]
+    [TestCase(9.0)]
+    public void OnAnNtsAssociation_NoSettingIgnoresAnUnauthenticatedDeny_OrLoopsQuickly(Double Seconds)
+    {
+
+        var state = new NTPServerAccessState(UnauthenticatedDenyPause: TimeSpan.FromSeconds(Seconds));
+
+        state.Apply(new NTPKissOfDeath("DENY", 4), Now, NTPKissTrust.Unauthenticated);
+
+        Assert.Multiple(() => {
+            Assert.That(state.Demobilized,                Is.True);
+            Assert.That(state.MayQuery(Now.AddDays(365)), Is.False);
+            Assert.That(state.KeyExchangeNotBefore!.Value - Now, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(10)));
+        });
+
+    }
+
+
+    /// <summary>
+    /// An authenticated "DENY" or "RSTR" is not followed by a new key exchange, and a later
+    /// unauthenticated one does not turn it into one that is.
+    /// </summary>
+    /// <remarks>
+    /// The rerun of § 5.7 is the hardening against a kiss anyone could have written. A kiss
+    /// sealed under the S2C key is the server's own word, and § 7.4 a ends the association for
+    /// good; were a forged kiss after it to open a way back, the hardening would be the attack.
+    /// </remarks>
+    [TestCase("DENY")]
+    [TestCase("RSTR")]
+    public void OnAnNtsAssociation_AnAuthenticatedDenyOrRstr_IsFollowedByNoNewKeyExchange(String Code)
+    {
+
+        var state = new NTPServerAccessState();
+
+        state.Apply(new NTPKissOfDeath(Code, 4), Now, NTPKissTrust.Authenticated);
+        state.Apply(new NTPKissOfDeath(Code, 4), Now, NTPKissTrust.Unauthenticated);
+
+        Assert.Multiple(() => {
+            Assert.That(state.KeyExchangeNotBefore,                          Is.Null);
+            Assert.That(state.TryBeginKeyExchangeRerun(Now.AddDays(3650)),   Is.False);
+            Assert.That(state.RecordKeyExchange(Now.AddDays(3650)),          Is.False);
+            Assert.That(state.MayQuery(Now.AddDays(3650)),                   Is.False);
         });
 
     }
