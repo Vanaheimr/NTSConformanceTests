@@ -103,7 +103,14 @@ public class NTPv5ExtensionFieldTests
             Assert.That(response1.ServerCookie,                         Is.Not.Zero,                    "§ 10: the server cookie is set when the interleaved mode is requested and supported");
         });
 
-        var second              = RawNtpV5Packet.ClientRequest(Flags: RawNtpV5Draft.InterleavedMode);
+        // The server records when the first response left only once it has sent it, and a
+        // request fired at once can beat that: then the server answers in the basic mode,
+        // correctly, as it knows no transmission to report. It lost that race in CI once,
+        // on Debian. A real client cannot ask faster than its network turnaround, so the
+        // pause forfeits nothing; InterleavedModeTests.BasicExchange waits as long.
+        Thread.Sleep(50);
+
+        var second             = RawNtpV5Packet.ClientRequest(Flags: RawNtpV5Draft.InterleavedMode);
         second.ServerCookie     = response1.ServerCookie;
         var response2           = Read(session.TryExchange(second.Write()), "the second interleaved request");
 
