@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using NTSConformance.Core;
 using NTSConformance.Core.RawNtp;
 using NTSConformance.Core.RawNtpV5;
+using NTSConformance.Core.RawNtsKe;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
@@ -79,7 +80,8 @@ internal sealed class NTPv5ClientHarness : IAsyncDisposable
                               DateTimeOffset?  Now                 = null,
                               UInt64?          OwnReferenceId      = null,
                               NTPv5InterleavedAssociation? Interleaved = null,
-                              UInt16[]?        NextProtocols       = null)
+                              UInt16[]?        NextProtocols       = null,
+                              IEnumerable<RawNtsPublicKey>? PublicKeys = null)
     {
 
         Server       = new ScriptedNtpV5Server(request => Script(request));
@@ -102,6 +104,9 @@ internal sealed class NTPv5ClientHarness : IAsyncDisposable
                                       : [],
                                new NTSKE_Record(true, NTSKE_RecordTypes.AEADAlgorithmNegotiation,   [ 0x00, (Byte) Aead ]),
                                .. Cookies.Select(cookie => new NTSKE_Record(false, NTSKE_RecordTypes.NewCookieForNTPv4, cookie)),
+                               // The public keys signed responses are checked against, as the
+                               // suite writes their records (white paper § 2.3).
+                               .. (PublicKeys ?? []).Select(key => new NTSKE_Record(false, NTSKE_RecordTypes.NTSPublicKey, key.Encode())),
                                NTSKE_Record.NTPv4ServerNegotiation(System.Text.Encoding.ASCII.GetBytes("127.0.0.1")),
                                NTSKE_Record.NTPv4PortNegotiation([ (Byte) (port >> 8), (Byte) port ]),
                                NTSKE_Record.EndOfMessage
@@ -137,7 +142,9 @@ internal sealed class NTPv5ClientHarness : IAsyncDisposable
                                         NTPServerAccessState?                                         AccessState            = null,
                                         NTPv5UsabilityLimits?   Limits                 = null,
                                         NTPv5CorrectionParameters? CorrectionParameters = null,
-                                        IEnumerable<NTPv5ExtensionField>? ExtensionFields = null)
+                                        IEnumerable<NTPv5ExtensionField>? ExtensionFields = null,
+                                        SignedResponseMode      SignedResponseMode     = SignedResponseMode.None,
+                                        UInt16                  SignedResponseKeyId    = 0)
 
         => Client.QueryNTPv5(Timeout:               Timeout ?? TimeSpan.FromSeconds(2),
                              NTSKEResponse:         NTS ? KeyExchange : null,
@@ -147,7 +154,9 @@ internal sealed class NTPv5ClientHarness : IAsyncDisposable
                              AccessState:           AccessState,
                              Limits:                Limits,
                              CorrectionParameters:  CorrectionParameters,
-                             ExtensionFields:       ExtensionFields);
+                             ExtensionFields:       ExtensionFields,
+                             SignedResponseMode:    SignedResponseMode,
+                             SignedResponseKeyId:   SignedResponseKeyId);
 
     #endregion
 

@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 28 November 2026, on .NET 11: **1659 tests green** in the hermetic gate (Norn's
-own 523 included), and no open deviation. The one before the last, AES-128-GCM-SIV against
+Verified state on 30 November 2026, on .NET 11: **1720 tests green** in the hermetic gate (Norn's
+own 537 included), and no open deviation. The one before the last, AES-128-GCM-SIV against
 chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
 
@@ -337,6 +337,7 @@ NTPv5" without it, so Norn's server agrees to NTPv4 with it, and does so authent
 | §7.7, §11 | A Correction after the authenticator answered after the response's authenticator; any other field after it not answered; a server of NTS alone dropping plain NTPv5; `AuthenticatedOnly` interleaving NTS alone | ✅ |
 | §7.5 | Time Sources: every source with its share encoded as in §7.4, its Authenticated flag, and the identifier of its kind at that kind's length (none, IPv4, IPv6, reference ID); fragments from their index, no longer than the request and skipping no source to fit a shorter one; an index that is no source answered with an empty field; not answered where not enabled, and padded for; a request shorter than 20 octets of data or not divisible by 4 not answered with it | ✅ |
 | §7.10 | Secondary Receive Timestamp: 16 octets, in UTC the header's own era and receive timestamp, in TAI exactly 37 s later, zero for a timescale supported without a value, an unsupported timescale ignored and padded for, every supported one of several requested answered once | ✅ |
+| STS §2.3 | Signed responses in NTPv5, the white paper [Secure Time Synchronization](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/README.md#23-signed-responses): the public keys in the key exchange where asked for in record `0x4E00`, one `0x4E01` per key with its id, point, curve and algorithm, and none where not asked; for a key of P-256, P-384 and P-521 and the room of 80, 112 and 152 octets, the first response the measurement - the announcement `0x80` under the authenticator in place of the request field and as long as it, no signature, the room after the authenticator as Padding - and the second the first up to the end of its authenticator, the signature field and Padding up to the length of the request, its DER signature verifying with .NET's ECDSA against the key the exchange named, and not over another transmit timestamp; a Correction in the first response only; a key asked for by its id signed with, also one not the newest; any key the valid one whose notBefore is the latest, a key valid within the lead time named and one past its notAfter not; a key not valid yet, past its last day or not the server's, no key at all, no room, four octets too little and the room of P-256 for a key of P-521 announced as none, with no second response; the cookie of a placeholder before the signature; a request field after the authenticator and one without NTS not answered | ✅ |
 | §7.3 | MAC | — |
 
 Norn's NTPv5 client is tested against `ScriptedNtpV5Server`, a loopback server that answers each
@@ -350,7 +351,12 @@ out of Norn in turn, and 20 of 23 removals failed a test. Three did not because 
 nothing: a flag the client does not know is one it did not set, a correction too big to be
 represented makes delay_c negative, and the §12 echo is checked twice. Of the key exchange
 for NTPv5, eleven checks of client and server were taken out the same way, of the interleaved
-mode seven, and of the fields a response brings nine; each failed a test.
+mode seven, and of the fields a response brings nine; each failed a test. Of signed
+responses in NTPv5 eight were changed in Norn, four in the server and four in the client - the
+key asked for ignored, the signature over the whole first response, the room before the
+authenticator, no check of the room, no check of a key's validity, an announcement taken after
+the authenticator, the room of the shortest key, a second response taken that does not repeat
+the first - and each failed a test.
 
 | Draft | Focus — Norn as NTPv5 client | |
 |---|---|:--:|
@@ -371,6 +377,7 @@ mode seven, and of the fields a response brings nine; each failed a test.
 | §11 | Against Norn's server: NTPv5 agreed and two authenticated NTPv5 queries, over TLS and over SSH with either method; NTPv4 for a client or a server without NTPv5, its NTPv4 query authenticated and an NTPv5 query refused before it is sent | ✅ |
 | §11, RFC 8915 §4.1.2 | The cookies of one version not in the other: under a key exchange of NTPv4 no NTPv5 request, even to a scripted server that would answer it | ✅ |
 | §11, RFC 8915 §4.1.2 | And under a key exchange of NTPv5 alone no NTPv4 request, which Norn's `QueryTime` sent with the NTPv5 cookie until this test; under one of NTPv4 beside NTPv5, in either order, or one without a Next Protocol record, the NTPv4 request with a cookie of the exchange | ✅ |
+| STS §2.3 | Signed responses in NTPv5, against a scripted server signing with keys of the suite's own: the request field with the key's id and two zero octets, then the room of its curve (80, 112, 152) before the authenticator, for any key the room of the longest named, and neither without asking. What the client concludes, by the table of the white paper: *Verified* on each curve, by id and as any key, with the second response as it came; *Invalid* for another key under the named id and for a changed octet; *Key not valid* judged at the response's transmit time - a key that ends before it fails, one that begins after the client's time but before it is verified; *Wrong key*; *Unknown key* failing only where asked for by id; *Not signed* for the announcement of none and for no announcement, and for one after the authenticator. A signed datagram that does not repeat the first response passed over for the one that does; an announced second response that does not come, or only as one that does not repeat the first, fails the query, as in NTPv4 - Norn's choice | ✅ |
 
 ### NTP over TLS — BSI TR-03109-5 chapter 7
 

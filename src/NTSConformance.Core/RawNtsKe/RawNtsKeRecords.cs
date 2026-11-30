@@ -36,6 +36,19 @@ public static class RawNtsKeRecordTypes
     /// </summary>
     public const UInt16 Ntpv5DraftIdentification = 0x4001;
 
+    /// <summary>
+    /// Norn's NTS Request Public Key, from the Private or Experimental Use range: the client
+    /// asks for the public keys responses may be signed with (white paper "Secure Time
+    /// Synchronization" § 2.3). Empty, non-critical.
+    /// </summary>
+    public const UInt16 NornRequestPublicKey = 0x4E00;
+
+    /// <summary>
+    /// Norn's NTS Public Key: one per key, in the response; see <see cref="RawNtsPublicKey"/>.
+    /// It was 0x4001 until draft-ietf-ntp-ntpv5-10 § 11 took that value.
+    /// </summary>
+    public const UInt16 NornPublicKey = 0x4E01;
+
 
     public static String Describe(UInt16 recordType)
 
@@ -51,6 +64,8 @@ public static class RawNtsKeRecordTypes
                CompliantAes128GcmSivExporterContext  => "Compliant AES-128-GCM-SIV Exporter Context",
                SshKeyBinding                         => "SSH Key Binding",
                Ntpv5DraftIdentification              => "NTPv5 Draft Identification",
+               NornRequestPublicKey                  => "Norn Request Public Key (vendor)",
+               NornPublicKey                         => "Norn Public Key (vendor)",
                _                                    => $"unknown ({recordType})"
            };
 

@@ -602,6 +602,28 @@ public sealed class RawUdpSession : IDisposable
 
     }
 
+    /// <summary>
+    /// The next datagram, without sending anything: a second response to the last request.
+    /// </summary>
+    public Byte[]? TryReceive(TimeSpan? Timeout = null)
+    {
+
+        udp.Client.ReceiveTimeout = (Int32) (Timeout ?? TimeSpan.FromSeconds(5)).TotalMilliseconds;
+
+        var remote = new IPEndPoint(IPAddress.Any, 0);
+
+        try
+        {
+            return udp.Receive(ref remote);
+        }
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.TimedOut
+                                                          or SocketError.ConnectionReset)
+        {
+            return null;
+        }
+
+    }
+
     public void Dispose()
         => udp.Dispose();
 
