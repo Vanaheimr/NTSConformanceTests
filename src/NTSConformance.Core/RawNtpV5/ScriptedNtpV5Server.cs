@@ -30,13 +30,20 @@ public sealed record ReceivedNtpV5Request(Byte[]           Octets,
 /// <param name="Octets">The datagram.</param>
 /// <param name="FromAnotherPort">Whether to send it from a second socket on another port, as an
 /// off-path sender would: not from the address the request went to.</param>
-public sealed record ScriptedDatagram(Byte[]   Octets,
-                                      Boolean  FromAnotherPort = false);
+/// <param name="Delay">How long to wait before sending it, after the datagram before it.</param>
+/// <param name="BeforeSending">What to do just before sending it, after the delay: to move a
+/// client's clock between two datagrams, say.</param>
+public sealed record ScriptedDatagram(Byte[]     Octets,
+                                      Boolean    FromAnotherPort  = false,
+                                      TimeSpan?  Delay            = null,
+                                      Action?    BeforeSending    = null);
 
 
 /// <summary>
 /// An NTPv5 server on the loopback that answers each request with whatever a test scripts:
-/// nothing, one datagram, or several - valid, invalid or forged ones in any order. The
+/// nothing, one datagram, or several - valid, invalid or forged ones in any order. A datagram
+/// that is no NTPv5 message reaches the script as well, its octets as they came, so that it
+/// serves a client of NTPv4 too. The
 /// counterpart of <see cref="RawNtsKe.ScriptedNtsKeServer"/> for the time exchange, and like it
 /// written with this suite's own encoder alone, so that what a client under test accepts or
 /// refuses is decided against octets it had no hand in.
@@ -144,6 +151,12 @@ public sealed class ScriptedNtpV5Server : IAsyncDisposable
             {
                 try
                 {
+
+                    if (answer.Delay is TimeSpan delay)
+                        await Task.Delay(delay, cts.Token);
+
+                    answer.BeforeSending?.Invoke();
+
                     await (answer.FromAnotherPort ? other : udp).SendAsync(answer.Octets, received.RemoteEndPoint, cts.Token);
                 }
                 catch (OperationCanceledException)

@@ -74,9 +74,10 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 30 November 2026, on .NET 11: **1720 tests green** in the hermetic gate (Norn's
-own 537 included), and no open deviation. The one before the last, AES-128-GCM-SIV against
-chronyd, was resolved and its cause is described under
+Verified state on 2 December 2026, on .NET 11: **1762 tests green** in the hermetic gate (Norn's
+own 541 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
+second of two signed responses, was fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915));
+an earlier one, AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
 
 Interoperability is confirmed against five independent implementations, in every direction:
@@ -191,6 +192,15 @@ RFC says — a row is ✅ only when a test here would fail if the behaviour regr
 | §5.7 | Response validation: missing authenticator, wrong key, tampered ciphertext, tampered associated data | ✅ |
 | §5.7 | Replay rejection of a duplicate transmit timestamp — asserted in Norn's own suite | 🟡 |
 | §6 | Cookie format: opaque on the wire, AEAD-sealed and authenticated, forged/tampered/truncated refused, bound to its master key, rotation with a grace window, expired key refused | ✅ |
+| STS §2.3 | Signed responses in NTPv4 on Norn's server, the white paper [Secure Time Synchronization](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/README.md#23-signed-responses), with the fields as Norn frames them - the white paper frames them for NTPv5 alone: the public keys in the key exchange where asked for in record `0x4E00`, and none where not; for a key of P-256, P-384 and P-521 the first response the measurement - the announcement `0x80` under the authenticator, no signature, the request field not echoed, nothing after the authenticator - and the second the first, octet for octet, with one signature field after it, its DER signature over the whole first response verifying with .NET's ECDSA against the key the exchange named, and not over another transmit timestamp; the placeholders answered as without a signature; a key asked for by its id signed with, also one not the newest; any key the valid one whose notBefore is the latest, a key valid within the lead time named and one past its notAfter not; a key not valid yet, past its last day or not the server's, and a server without a key, neither announced nor sent; a request field after the authenticator, one in a request that does not authenticate and one without NTS not answered | ✅ |
+| STS §2.3 | And on Norn's client, against a scripted server signing with keys of the suite's own: the request field with the key's id, 0 for any key, under the authenticator, and none without asking. What the client concludes, by the table of the white paper: *Verified* on each curve, by id and as any key; *Invalid* for another key under the named id and for a changed octet; *Key not valid* judged at the response's transmit time - a key that ends before it fails, one that begins after the client's time but before it is verified; *Wrong key*; *Unknown key* failing only where asked for by id; *Not signed* for no announcement, for the announcement of none and for one after the authenticator. A signed datagram that does not repeat the first response passed over for the one that does; an announced second response that does not come, or only as one that does not repeat the first, fails the query - Norn's choice, as in NTPv5 | ✅ |
+| STS §2.3 | "This first response is the time measurement": Norn's NTPv4 client measures the offset and the round-trip delay of the first response, though the second comes later and the client's clock has moved on - as it does in NTPv5. It used to take T4 from the arrival of the second, so that the time the server took to sign went into the delay and half of it into the offset; fixed in Norn, and pinned in `TheMeasurement_IsThatOfTheFirstResponse` | ✅ |
+
+Of signed responses in NTPv4 nine were changed in Norn, four in the server and five in the
+client - the key asked for ignored, the signature over the header alone, a request field after
+the authenticator taken, an announcement without a key to sign with; the validity of the key,
+the place of the announcement, the prefix and the wrong key left unchecked, and any key asked
+for in place of the one named - and each failed a test.
 
 ### Cryptography — RFC 5297, RFC 4493, RFC 3686
 
