@@ -81,9 +81,14 @@ jobs:
       # server certificates, iproute2 provides the `ss` the fixtures poll until
       # chronyd/ntp-daemon listen, and procps provides the `pkill` their
       # teardown uses.
+      #
+      # openssh-server, openssh-client and python3 are the peers of NTP over
+      # SSH: sshd serves the subsystem ntp@open.charging.cloud through the
+      # relay interop/ntp-over-ssh-relay, a Python script, and ssh asks Norn's
+      # server through the same relay (OpenSshNtpOverSshTests).
       - name: Install the NTS tools (Debian container)
         if: runner.os == 'Linux'
-        run: apt-get install -y --no-install-recommends chrony ntpd-rs gnutls-bin openssl iproute2 procps
+        run: apt-get install -y --no-install-recommends chrony ntpd-rs gnutls-bin openssl iproute2 procps openssh-server openssh-client python3
 
       # Same reason as in ci.yml: without core.longpaths the Windows submodule
       # checkout dies on Hermod's FontAwesome paths with "Filename too long".
@@ -368,10 +373,12 @@ jobs:
       # The rest is chrony's build dependency set. GnuTLS and Nettle are what
       # NTS itself needs, libcap gives +PRIVDROP (the fixture's configuration
       # depends on the privilege drop happening), libseccomp gives +SCFILTER.
+      # OpenSSH and python3 carry NTP over SSH, as in the lane above.
       - name: Install the distro peers and chrony's build dependencies
         run: |
           apt-get install -y --no-install-recommends \
             chrony ntpd-rs gnutls-bin openssl iproute2 procps \
+            openssh-server openssh-client python3 \
             gcc make pkg-config libgnutls28-dev nettle-dev libcap-dev libseccomp-dev
 
       # The .deb is unpacked rather than installed, which is not the obvious

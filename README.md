@@ -282,6 +282,22 @@ with a script in the subsystem.
 | §10.6 | T2 and T3 between T1 and T4 of one clock; the shortest delay of twenty exchanges on loopback below 4 ms, which a T2 read 5 ms late does not meet | ✅ |
 | §10.8 | Two NTP channels per connection: a third ended at once with exit-status 1, and a channel served again once one of the two is closed | ✅ |
 
+Neither end has to be Norn's. `interop/ntp-over-ssh-relay/ntp-over-ssh-relay.py`, Python 3 and
+its standard library, relays between an SSH channel on stdin and stdout and UDP, so that
+software that knows nothing of section 10 carries it (section 10.9 of the white paper). As
+OpenSSH's subsystem it sends every message to an NTP server as a datagram and writes the answers
+back; in front of `ssh -s` it is a UDP port that any NTP client can be pointed at.
+`OpenSshNtpOverSshTests` in the WSL interop lane runs it both ways:
+
+| Direction | Focus | |
+|---|---|:--:|
+| Norn's client → OpenSSH's sshd + relay → chronyd | NTPv4 at chronyd's stratum and an offset below 100 ms; eight queries on one channel; a request written octet by octet; exit-status 0 after the client's EOF, the answer first; exit-status 1 for a length of 47 | ✅ |
+| Norn's client → OpenSSH's sshd + relay → chrony-ntp5 | NTPv5 answered; the offer of draft §12 echoed and the next query in NTPv5, on the same channel | ✅ |
+| chronyd, chrony-ntp5 → relay + OpenSSH's ssh → Norn's server | chronyd measures Norn, which answers only NTS on UDP and counts the requests as NTP over SSH; chrony-ntp5 speaks NTPv5 to it and takes its answers as valid | ✅ |
+
+The last row needs WSL to reach Norn's SSH listener on the Windows host, which the firewall rule
+of the Release testhost allows; natively, as in the nightly's Debian container, it always runs.
+
 ### Transport and PKI
 
 | RFC | Focus | |
@@ -528,7 +544,8 @@ src/NTSConformance.Core/                 the harness
   RawNtpOverSsh/                         NTP over SSH from section 10.3 of the white paper, and a
                                          scripted server in its subsystem
   Fixtures/                              Norn (with an SSH listener where asked), chronyd and ntp5-exp server
-                                         fixtures, chrony-ntp5 and ntp5-exp as clients, certificates, DebugX capture
+                                         fixtures, chrony-ntp5 and ntp5-exp as clients, OpenSSH's sshd and ssh
+                                         with the relay of NTP over SSH, certificates, DebugX capture
   TestClock.cs                           a TimeProvider the test controls: frozen, or displaced
   UdpRelayProbe.cs                       a loopback socket that records who sent what, and can pass it on
   TestEnvironment.cs                     capability probing, Assert.Ignore gating
@@ -546,7 +563,10 @@ conformance/
   NTSConformance.Cookies.Tests/          RFC 8915 §6 — opacity, forgery, rotation
   NTSConformance.CLI.Tests/              the `norn` executable, run as a process
 interop/
-  NTSInterop.LinuxTools.Tests/           chronyd, ntpd-rs, gnutls-cli, and the NTPv5 peers chrony-ntp5 and ntp5-exp, via WSL
+  NTSInterop.LinuxTools.Tests/           chronyd, ntpd-rs, gnutls-cli, the NTPv5 peers chrony-ntp5 and ntp5-exp,
+                                         and OpenSSH's sshd and ssh for NTP over SSH, via WSL
+  ntp-over-ssh-relay/                    NTP over SSH between an SSH channel and UDP, for OpenSSH and
+                                         NTP software that knows only UDP
   setup-ntpv5-peers.sh                   builds the NTPv5 peers from source, pinned to draft -10
   NTSInterop.PublicServers.Tests/        Cloudflare, PTB, Netnod, time.nl
 ```
@@ -655,10 +675,13 @@ All three resolve over HTTPS from the public GitHub mirrors, so no account or ke
 For the WSL interop tests:
 
 ```bash
-wsl -u root apt-get install -y chrony ntpd-rs gnutls-bin openssl
+wsl -u root apt-get install -y chrony ntpd-rs gnutls-bin openssl openssh-server openssh-client python3
 ```
 
 chrony must be built with NTS support — `chronyd --version` should show `+NTS`. Debian's is.
+OpenSSH and python3 are for NTP over SSH: the tests start an sshd of their own, as root, on a
+port, with a host key and an `authorized_keys` of their own, and leave the distribution's
+sshd alone.
 
 The NTPv5 peers, chrony-ntp5 and ntp5-exp, are built from source into `/opt/ntpv5-interop`
 (a few minutes; the script installs the build dependencies with apt-get):
@@ -681,7 +704,7 @@ alternative name: rustls ignores the Common Name entirely and matches only again
 On a GNU/Linux host there is no WSL to bridge to and none is needed: the same tests run the
 tools natively, on the same loopback as the server under test, with no firewall in between —
 so the client-direction tests that skip on a locked-down Windows machine simply run. That
-takes the three packages above plus the fixture plumbing — `openssl` for the throwaway
+takes the packages above plus the fixture plumbing — `openssl` for the throwaway
 certificates, `iproute2` for `ss`, `procps` for `pkill` — which is exactly what the nightly
 CI installs into its Debian 13 container.
 

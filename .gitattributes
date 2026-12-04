@@ -1,3 +1,6 @@
 # Shell scripts run inside WSL or a Linux container, where a carriage return ends up in
 # every command: keep them LF whatever core.autocrlf says on the machine that checks out.
 *.sh text eol=lf
+
+# Python as well: the NTP over SSH relay runs inside WSL and in the Debian CI container.
+*.py text eol=lf

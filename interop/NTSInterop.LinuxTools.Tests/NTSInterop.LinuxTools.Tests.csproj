@@ -11,4 +11,9 @@
     <ProjectReference Include="..\..\src\NTSConformance.Core\NTSConformance.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The relay of NTP over SSH for OpenSSH, run inside WSL by OpenSshNtpOverSshTests. -->
+    <None Include="..\ntp-over-ssh-relay\ntp-over-ssh-relay.py" Link="ntp-over-ssh-relay.py" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
