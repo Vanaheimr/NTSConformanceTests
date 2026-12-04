@@ -105,6 +105,23 @@ public class NtpOverTlsServerTests
         return packet!;
     }
 
+    /// <summary>
+    /// The number of responses the server has counted, once it has counted the expected one or
+    /// two seconds have passed. Norn counts a response after it has written it, so the client
+    /// can hold the answer before the server has counted it (nightly of 2026-11-30).
+    /// </summary>
+    private static async Task<Int64> CountedAsync(NTSServer server, Int64 expected)
+    {
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+
+        while (server.Metrics.NTPOverTLSResponsesSent != expected && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+
+        return server.Metrics.NTPOverTLSResponsesSent;
+
+    }
+
     #endregion
 
 
@@ -542,7 +559,7 @@ public class NtpOverTlsServerTests
 
             Assert.That(third.Framed,                         Is.False);
             Assert.That(Read(third.Message!).OriginTimestamp, Is.EqualTo(transmit));
-            Assert.That(server.Metrics.NTPOverTLSResponsesSent, Is.EqualTo(3));
+            Assert.That(await CountedAsync(server, 3),        Is.EqualTo(3));
 
         }
         finally
