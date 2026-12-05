@@ -21,7 +21,7 @@ namespace NTSConformance.Client.Tests;
 /// <para>
 /// One Norn server and Norn's client on the loopback interface, so that both read the same
 /// clock: the true offset is zero, and every offset the client measures is the error of its
-/// path. Four paths, each asked the same number of times at the same pace:
+/// path. Seven paths, each asked the same number of times at the same pace:
 /// </para>
 /// <list type="bullet">
 ///   <item>NTP over UDP, without protection;</item>
@@ -30,13 +30,18 @@ namespace NTSConformance.Client.Tests;
 ///   <item>NTP over SSH on a connection shared with a second channel that carries traffic all
 ///         the time, as OCPP would: NTPv5 requests of 4 KB padded to the length the server
 ///         reads, eight in flight, each answered as long as it is - the long message in another
-///         channel ahead of the response of section 10.6.</item>
+///         channel ahead of the response of section 10.6;</item>
+///   <item>NTPv5 over UDP, and the same two ways over SSH - NTPv5 does not carry T1 in the
+///         request, so nothing but section 10.6 says when its client reads it.</item>
 /// </list>
 ///
 /// <para>
 /// For each path the report shows the round-trip delay and the error of the offset, raw and
 /// after the clock filter of RFC 5905 section 10 that section 10.6 requires of a client of NTP
-/// over SSH: of every eight samples in a row, the offset of the one with the shortest delay.
+/// over SSH: of every eight samples in a row, the offset of the one with the shortest delay. It
+/// counts the samples whose T1 came after the server's T2, which on one clock means a T1 read
+/// after the request had arrived, and how many of them the clock filter kept: a late T1 makes
+/// the delay short, so the filter prefers just those.
 /// </para>
 ///
 /// <para>
@@ -69,7 +74,35 @@ public class NtpOverSshAccuracyMeasurement
 
     #region (private) samples and statistics
 
-    private sealed record Sample(Double DelayMs, Double OffsetMs);
+    /// <param name="LateMs">T1 less the server's T2. Both read one clock here, so a T1 after
+    /// T2 - a positive value - was read after the request had arrived: late, by a stall of the
+    /// client once its request had left, which also shortens the delay.</param>
+    private sealed record Sample(Double DelayMs, Double OffsetMs, Double LateMs);
+
+    private const Double MsPerNTPUnit = 1000.0 / 4294967296.0;
+
+    private static Sample? From(NTSQueryResult result)
+    {
+
+        if (!result.Success ||
+            result.Response?.RoundTripDelay is not TimeSpan delay ||
+            result.Response.ClockOffset     is not TimeSpan offset)
+            return null;
+
+        var t1 = result.Response.RequestTransmitTimestamp ?? result.Response.OriginateTimestamp;
+
+        return new Sample(delay.TotalMilliseconds,
+                          offset.TotalMilliseconds,
+                          ((Int64) (t1 - result.Response.ReceiveTimestamp)) * MsPerNTPUnit);
+
+    }
+
+    private static Sample? From(NTPv5QueryResult result)
+        => result.Success && result.Measurement is { } measurement
+               ? new Sample(measurement.Delay.TotalMilliseconds,
+                            measurement.Offset.TotalMilliseconds,
+                            (measurement.T1 - measurement.T2).TotalMilliseconds)
+               : null;
 
     private sealed record PathResult(String Path, IReadOnlyList<Sample> Samples, Int32 Failures, Int64 LoadMessages = 0);
 
@@ -166,8 +199,10 @@ public class NtpOverSshAccuracyMeasurement
         report.AppendLine();
 
         foreach (var result in results)
-            report.AppendLine($"- {result.Path}: {result.Samples.Count} samples, {result.Failures} failed queries" +
-                              (result.LoadMessages > 0 ? $", {result.LoadMessages} messages of {LoadLength} octets answered in the other channel meanwhile" : ""));
+            report.AppendLine($"- {result.Path}: {result.Samples.Count} samples, {result.Failures} failed queries; " +
+                              $"T1 after the server's T2 in {result.Samples.Count(sample => sample.LateMs > 0)}, " +
+                              $"of them {Filtered(result.Samples).Count(sample => sample.LateMs > 0)} of the clock filter's {Filtered(result.Samples).Count} picks" +
+                              (result.LoadMessages > 0 ? $"; {result.LoadMessages} messages of {LoadLength} octets answered in the other channel meanwhile" : ""));
 
         return report.ToString();
 
@@ -177,7 +212,7 @@ public class NtpOverSshAccuracyMeasurement
 
     #region (private) measuring
 
-    private static async Task<PathResult> Measure(String path, Func<Task<NTSQueryResult>> query, Func<Int64>? loadMessages = null)
+    private static async Task<PathResult> Measure(String path, Func<Task<Sample?>> query, Func<Int64>? loadMessages = null)
     {
 
         var samples  = new List<Sample>(Samples);
@@ -192,14 +227,8 @@ public class NtpOverSshAccuracyMeasurement
         while (samples.Count < Samples && failures < Samples / 10 + 5)
         {
 
-            var result = await query();
-
-            if (result.Success &&
-                result.Response?.RoundTripDelay is TimeSpan delay &&
-                result.Response.ClockOffset     is TimeSpan offset)
-            {
-                samples.Add(new Sample(delay.TotalMilliseconds, offset.TotalMilliseconds));
-            }
+            if (await query() is Sample sample)
+                samples.Add(sample);
             else
                 failures++;
 
@@ -315,19 +344,19 @@ public class NtpOverSshAccuracyMeasurement
         var results = new List<PathResult>();
 
         // ──── NTP over UDP ────
-        results.Add(await Measure("NTP over UDP", () => client.QueryTime()));
+        results.Add(await Measure("NTP over UDP", async () => From(await client.QueryTime())));
 
         // ──── NTS over UDP ────
         var keys = await client.GetNTSKERecords();
         Assert.That(keys.Success, Is.True, $"the key exchange: {keys.ErrorMessage}");
 
-        results.Add(await Measure("NTS over UDP", () => client.QueryTime(NTSKEResponse: keys.Response!)));
+        results.Add(await Measure("NTS over UDP", async () => From(await client.QueryTime(NTSKEResponse: keys.Response!))));
 
         // ──── NTP over SSH, a connection of its own ────
         await using (var connection = await fixture.ConnectSshAsync(ClientKey))
         await using (var channel    = await NTPOverSSHChannel.OpenAsync(connection))
         {
-            results.Add(await Measure("NTP over SSH, dedicated", () => client.QueryTimeOverSSH(channel)));
+            results.Add(await Measure("NTP over SSH, dedicated", async () => From(await client.QueryTimeOverSSH(channel))));
         }
 
         // ──── NTP over SSH, a connection shared with traffic in another channel ────
@@ -335,7 +364,23 @@ public class NtpOverSshAccuracyMeasurement
         await using (var channel    = await NTPOverSSHChannel.OpenAsync(connection))
         await using (var load       = await Load.StartAsync(connection))
         {
-            results.Add(await Measure("NTP over SSH, shared with load", () => client.QueryTimeOverSSH(channel), () => load.Answered));
+            results.Add(await Measure("NTP over SSH, shared with load", async () => From(await client.QueryTimeOverSSH(channel)), () => load.Answered));
+        }
+
+        // ──── NTPv5, which does not carry T1 in the request: over UDP and the same two ways over SSH ────
+        results.Add(await Measure("NTPv5 over UDP", async () => From(await client.QueryNTPv5())));
+
+        await using (var connection = await fixture.ConnectSshAsync(ClientKey))
+        await using (var channel    = await NTPOverSSHChannel.OpenAsync(connection))
+        {
+            results.Add(await Measure("NTPv5 over SSH, dedicated", async () => From(await client.QueryNTPv5OverSSH(channel))));
+        }
+
+        await using (var connection = await fixture.ConnectSshAsync(ClientKey))
+        await using (var channel    = await NTPOverSSHChannel.OpenAsync(connection))
+        await using (var load       = await Load.StartAsync(connection))
+        {
+            results.Add(await Measure("NTPv5 over SSH, shared with load", async () => From(await client.QueryNTPv5OverSSH(channel)), () => load.Answered));
         }
 
         var report = Report(results);
@@ -351,7 +396,8 @@ public class NtpOverSshAccuracyMeasurement
             foreach (var result in results)
                 Assert.That(result.Samples, Has.Count.EqualTo(Samples), $"{result.Path}: samples taken");
 
-            Assert.That(results[^1].LoadMessages, Is.GreaterThan(0), "messages answered in the loaded channel while the last path was measured");
+            foreach (var result in results.Where(result => result.Path.EndsWith("with load")))
+                Assert.That(result.LoadMessages, Is.GreaterThan(0), $"{result.Path}: messages answered in the loaded channel meanwhile");
 
         });
 

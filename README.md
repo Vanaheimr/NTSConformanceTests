@@ -300,31 +300,42 @@ of the Release testhost allows; natively, as in the nightly's Debian container, 
 
 How much accuracy NTP over SSH costs against UDP (section 10.6) is measured, not tested:
 `NtpOverSshAccuracyMeasurement`, category `Measurement`, asks one Norn server from Norn's client
-over four paths on loopback, where both read one clock and the true offset is zero: NTP over UDP,
-NTS over UDP, NTP over SSH on a connection of its own, and NTP over SSH on a connection whose
-second channel carries 4 KB messages all the time. It reports delay and offset, raw and after the
-clock filter of RFC 5905 section 10 that section 10.6 requires. On a Windows 11 machine with 16
-logical processors on 2026-12-05, two to three runs of 400 samples per path, on a machine busy
-with other builds, so p99 and the maximum are its stalls more than the paths' (the UDP rows with
-T1 as below):
+over seven paths on loopback, where both read one clock and the true offset is zero: NTP and NTS
+over UDP, NTP over SSH on a connection of its own and on a connection whose second channel
+carries 4 KB messages all the time, and NTPv5 over UDP and the same two ways over SSH. It reports
+delay and offset, raw and after the clock filter of RFC 5905 section 10 that section 10.6
+requires, and how often T1 came after the server's T2 — with one clock on both ends, a T1 read
+after the request had arrived. On a Windows 11 machine with 16 logical processors on 2026-12-05,
+three runs of 400 samples per path, on a machine busy with other builds, so p99 and the maximum
+are its stalls more than the paths':
 
 | Path | Delay, median | Offset, median (bias) | Offset error, p95 | After the clock filter, p95 |
 |---|---:|---:|---:|---:|
-| NTP over UDP | 0.14–0.16 ms | −0.01 to +0.02 ms | 0.05–0.11 ms | 0.02–0.03 ms |
-| NTS over UDP | 0.17–0.21 ms | 0.00 to +0.01 ms | 0.06–0.11 ms | 0.02–0.03 ms |
-| NTP over SSH, dedicated | 0.36–0.40 ms | +0.08 ms | 0.30–0.43 ms | 0.09–0.12 ms |
-| NTP over SSH, shared with load | 0.40–0.72 ms | −0.01 ms | 0.79–2.5 ms | 0.08–0.12 ms |
+| NTP over UDP | 0.13–0.18 ms | 0.00 to +0.03 ms | 0.06–0.14 ms | 0.02–0.03 ms |
+| NTS over UDP | 0.18–0.19 ms | 0.00 to +0.01 ms | 0.04–0.07 ms | 0.02–0.03 ms |
+| NTP over SSH, dedicated | 0.31–0.33 ms | +0.05 to +0.06 ms | 0.11–0.14 ms | 0.08–0.09 ms |
+| NTP over SSH, shared with load | 0.23–0.54 ms | −0.01 to 0.00 ms | 0.23–1.9 ms | 0.03–0.11 ms |
+| NTPv5 over UDP | 0.16–0.23 ms | +0.01 to +0.05 ms | 0.05–0.20 ms | 0.03–0.06 ms |
+| NTPv5 over SSH, dedicated | 0.30–0.33 ms | +0.05 to +0.06 ms | 0.09–0.12 ms | 0.07–0.08 ms |
+| NTPv5 over SSH, shared with load | 0.23–0.25 ms | 0.00 ms | 0.14–0.20 ms | 0.03 ms |
 
-The clock filter takes UDP to a few hundredths of a millisecond and SSH to about a tenth. SSH
-costs a delay two to three times that of UDP, a spread under load ten times as wide, and a bias of +0.08 ms on
-a connection of its own: T1 is read right before the request is written to the channel, as
-section 10.6 has it for NTPv4, and the write to SSH is charged to the way there. Read after the
-write instead, T1 took the bias away on a connection of its own (−0.01 ms), but under load the
-write returned long after the request had arrived, T1 came after the server's T2 in one sample
-of eight, and the clock filter, which keeps the shortest delay, kept those: its p95 grew from
-0.03 ms to 0.5–2.8 ms. A T1 read early only makes a delay longer, where the filter discards it,
-so section 10.6 stays as it is. What loopback cannot show is what section 10.6 fears most: a
-lost segment's retransmission timeout, a window to wait for, a slow link.
+No T1 came after T2 on any path. The clock filter takes UDP to a few hundredths of a
+millisecond and SSH to a tenth at most. SSH costs about twice the delay of UDP, a spread under
+load that is wider still, and a bias of +0.05 to +0.06 ms on a connection of its own: T1 is
+read right before the request is written to the channel, as section 10.6 has it, and the write
+to SSH is charged to the way there.
+
+Section 10.6 had NTPv5 and the interleaved mode read T1 right after the write, as they do not
+carry it in the request. Measured so, NTPv5 over SSH had T1 after T2 in up to 27 of 400 samples,
+on a connection of its own as well, and the clock filter, which keeps the shortest delay, kept
+them in up to 104 of 393 windows: its p95 rose to 0.03–0.87 ms, and once it kept a sample 81 ms
+off. A write returns when SSH and the other channels let it, which can be long after the request
+has arrived; the response arrives during the same wait, so the delay comes out short and the
+offset off by it. Read after the write, NTPv4's T1 does the same: the bias of a connection of its
+own goes (−0.01 ms), but under load the filter's p95 rose from 0.03 ms to 0.5–2.8 ms. A T1 read
+early only makes the delay longer, where the filter discards it, so section 10.6 now has every
+version and mode read T1 right before the write. What loopback cannot show is what section 10.6
+fears most: a lost segment's retransmission timeout, a window to wait for, a slow link.
 
 The measurement found a bias of UDP first, +0.10 to +0.12 ms on NTP and NTS alike, which no
 filter could remove. Norn's client asks from a socket of its own for every query (RFC 9109), and
