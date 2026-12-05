@@ -43,7 +43,10 @@ namespace NTSConformance.Server.Tests;
 ///   <item>the next server takes the cookies of the one before, where both keep their master
 ///         keys in the same file - a restart is no new key exchange for the clients;</item>
 ///   <item>a socket of the wrong kind is refused when the server is made, and so is one
-///         socket handed to two listeners.</item>
+///         socket handed to two listeners;</item>
+///   <item>Norn's <c>SystemdSockets</c>, which reads LISTEN_PID, LISTEN_FDS and LISTEN_FDNAMES,
+///         sorts them as a unit names them - and by their kind where it names none - so that
+///         the server answers on each what it is for, and refuses a name that says nothing.</item>
 /// </list>
 ///
 /// Each test binds its sockets on loopback port 0, so no port is reserved and lost.
@@ -673,6 +676,80 @@ public class InheritedSocketsTests
             Assert.DoesNotThrow(() => ownTLS.Bind(new IPEndPoint(IPAddress.Any, tlsPort.ToUInt16())), $"TCP port {tlsPort} is taken: the server bound its own NTP-over-TLS port");
             Assert.DoesNotThrow(() => ownSSH.Bind(new IPEndPoint(IPAddress.Any, sshPort.ToUInt16())), $"TCP port {sshPort} is taken: the server bound its own SSH port");
         });
+
+    }
+
+    #endregion
+
+    #region As systemd hands them over
+
+    /// <summary>
+    /// The sockets of a unit with "ListenDatagram=", "ListenStream=" and a second
+    /// "ListenStream=" named "ntp-over-tls", read as Norn's <c>SystemdSockets</c> reads
+    /// LISTEN_PID, LISTEN_FDS and LISTEN_FDNAMES, each made from its handle as from a file
+    /// descriptor: the two without a name of their own go by their kind, UDP to NTP and TCP to
+    /// NTS-KE, the third where its name says - and each is answered for what it is.
+    /// </summary>
+    [Test]
+    public async Task TheSocketsOfAUnit_SortedAsSystemdNamesThem_AreAnswered()
+    {
+
+        using var udp  = BoundUDP(IPAddress.Loopback);
+        using var ke   = ListeningTCP(IPAddress.Loopback);
+        using var tls  = ListeningTCP(IPAddress.Loopback);
+
+        Socket[] descriptors = [ udp, ke, tls ];
+
+        using var handed = SystemdSockets.From(Environment.ProcessId.ToString(),
+                                               "3",
+                                               "norn.socket:norn.socket:ntp-over-tls",
+                                               Environment.ProcessId,
+                                               fileDescriptor => new Socket(new SafeSocketHandle(descriptors[fileDescriptor - SystemdSockets.FirstFileDescriptor].Handle, ownsHandle: false)))!;
+
+        Assert.That(handed, Is.Not.Null, "sockets handed to this very process");
+
+        await using var server = new NTSServer(MasterKeysFilePath:          null,
+                                               ExternalURLs:                [ URL.Parse($"udp://localhost:{PortOf(udp)}") ],
+                                               InheritedNTPSockets:         handed.NTP,
+                                               InheritedNTSKESockets:       handed.NTSKE,
+                                               InheritedNTPOverTLSSockets:  handed.NTPOverTLS);
+
+        await server.Start();
+
+        AssertPlainNTPv4IsAnswered(PortOf(udp));
+
+        await AssertNTSIsAnswered(PortOf(ke), PortOf(udp));
+
+        await using var connection = await RawNtpOverTlsConnection.ConnectAsync(PortOf(tls).ToUInt16());
+
+        var request  = RawNtpPacket.ClientRequest();
+
+        Assert.That(RawNtpReader.TryRead(await connection.ExchangeAsync(RawNtpWriter.WriteHeaderOnly(request)), out var response, out var error),
+                    Is.True, error);
+
+        Assert.That(response!.OriginTimestamp, Is.EqualTo(request.TransmitTimestamp), "the answer over TLS is to another request");
+
+    }
+
+
+    /// <summary>
+    /// A name of FileDescriptorName= that says nothing to Norn - "ntp-tls" for "ntp-over-tls" -
+    /// is refused, rather than taken for NTS-KE by the socket's kind, where a client of NTP
+    /// over TLS would meet a key exchange.
+    /// </summary>
+    [Test]
+    public void ANameThatSaysNothing_IsRefused()
+    {
+
+        var touched = false;
+
+        Assert.Throws<FormatException>(() => SystemdSockets.From(Environment.ProcessId.ToString(),
+                                                                 "2",
+                                                                 "ntp:ntp-tls",
+                                                                 Environment.ProcessId,
+                                                                 fileDescriptor => { touched = true; throw new InvalidOperationException(); }));
+
+        Assert.That(touched, Is.False, "a file descriptor was made a socket before the names were read");
 
     }
 

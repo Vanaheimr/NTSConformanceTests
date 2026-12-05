@@ -32,6 +32,10 @@ public class ServeTests
     /// and something else can take one in between.
     /// </remarks>
     private static (NornProcess Server, IPPort NTPPort, IPPort NTSKEPort) Serve(params String[] extraArguments)
+        => ServeWith(null, extraArguments);
+
+    private static (NornProcess Server, IPPort NTPPort, IPPort NTSKEPort) ServeWith(IReadOnlyDictionary<String, String?>?  environment,
+                                                                                    params String[]                        extraArguments)
     {
 
         for (var attempt = 1; ; attempt++)
@@ -51,7 +55,8 @@ public class ServeTests
                                       "--listen",  "127.0.0.1",
                                       "--port",    ntpPort.ToString(),
                                       "--ke-port", kePort.ToString(),
-                                      .. extraArguments ]);
+                                      .. extraArguments ],
+                                    environment);
 
             if (server.WaitForOutput("Ctrl-C to stop."))
                 return (server, ntpPort, kePort);
@@ -97,6 +102,50 @@ public class ServeTests
                 Assert.That(response!.Mode,          Is.EqualTo(RawNtpMode.Server));
                 Assert.That(response.IsKissOfDeath,  Is.False);
                 Assert.That(response.Stratum,        Is.InRange((Byte) 1, (Byte) 15));
+            });
+
+        }
+
+    }
+
+
+    /// <summary>
+    /// Sockets of systemd's socket activation meant for another process - LISTEN_PID is not
+    /// this one's, as when the process systemd started started this one - are not taken: the
+    /// server binds the ports it was given and answers there, and says so.
+    /// </summary>
+    /// <remarks>
+    /// Only on Linux does the server look at LISTEN_FDS at all, and only there does this test
+    /// check that LISTEN_PID is compared; elsewhere it checks that LISTEN_FDS changes nothing.
+    /// File descriptors cannot be handed to a process from here; Norn's own tests hand its
+    /// serve command sockets in-process, and the server tests hand them to the library.
+    /// </remarks>
+    [Test]
+    public void Serve_WithSocketsForAnotherProcess_BindsItsOwnPorts()
+    {
+
+        var (server, ntpPort, kePort) = ServeWith(new Dictionary<String, String?> {
+                                                      // 1 is init: never the process started here.
+                                                      ["LISTEN_PID"]      = "1",
+                                                      ["LISTEN_FDS"]      = "2",
+                                                      ["LISTEN_FDNAMES"]  = "ntp:nts-ke"
+                                                  });
+
+        using (server)
+        {
+
+            var response = RawNtpExchange.TryExchange(RawNtpPacket.ClientRequest(),
+                                                      "127.0.0.1",
+                                                      ntpPort,
+                                                      timeout: TimeSpan.FromSeconds(5));
+
+            Assert.That(response, Is.Not.Null,
+                        $"nothing came back from 127.0.0.1:{ntpPort}\n{server.Snapshot}");
+
+            Assert.Multiple(() => {
+                Assert.That(response!.Mode,    Is.EqualTo(RawNtpMode.Server));
+                Assert.That(server.Snapshot,   Does.Contain($"127.0.0.1:{kePort}/tcp"),  "the NTS-KE port it was given");
+                Assert.That(server.Snapshot,   Does.Not.Contain("handed over by systemd"), "sockets meant for another process taken");
             });
 
         }

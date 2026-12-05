@@ -146,7 +146,10 @@ public static class Norn
     /// serving — and it would do so several seconds in, which is exactly when a test has
     /// stopped watching.
     /// </remarks>
-    public static NornProcess Start(IEnumerable<String> arguments)
+    /// <param name="arguments">The command line.</param>
+    /// <param name="environment">Environment variables to set, or with a null value to remove, for the process alone.</param>
+    public static NornProcess Start(IEnumerable<String>                     arguments,
+                                    IReadOnlyDictionary<String, String?>?   environment = null)
     {
 
         var startInfo = new ProcessStartInfo(Executable) {
@@ -159,6 +162,14 @@ public static class Norn
 
         foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
+
+        foreach (var (name, value) in environment ?? new Dictionary<String, String?>())
+        {
+            if (value is null)
+                startInfo.Environment.Remove(name);
+            else
+                startInfo.Environment[name] = value;
+        }
 
         var process = Process.Start(startInfo)
                           ?? throw new InvalidOperationException($"could not start '{Executable}'");
