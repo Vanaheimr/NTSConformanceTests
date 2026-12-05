@@ -377,7 +377,11 @@ public class NtpOverSshAccuracyMeasurement
         results.Add(await Measure("NTP over UDP", async () => From(await client.QueryTime())));
 
         // ──── NTS over UDP ────
-        var keys = await client.GetNTSKERecords();
+        // The key exchange is not measured, and it is the first of this process: it compiles
+        // some 2,000 methods of the TLS library, 0.6 to 0.9 s of CPU on an idle machine, which a
+        // machine busy with other test runs stretched past the 5 s of the queries in 2 of 9 runs.
+        // So it has a minute of its own.
+        var keys = await client.GetNTSKERecords(Timeout: TimeSpan.FromMinutes(1));
         Assert.That(keys.Success, Is.True, $"the key exchange: {keys.ErrorMessage}");
 
         results.Add(await Measure("NTS over UDP", async () => From(await client.QueryTime(NTSKEResponse: keys.Response!))));
