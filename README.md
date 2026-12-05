@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 5 December 2026, on .NET 11: **1811 tests green** in the hermetic gate (Norn's
-own 572 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
+Verified state on 5 December 2026, on .NET 11: **1814 tests green** in the hermetic gate (Norn's
+own 575 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
 second of two signed responses, was fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915));
 an earlier one, AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).

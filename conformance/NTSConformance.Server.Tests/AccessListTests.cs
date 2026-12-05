@@ -56,6 +56,15 @@ public class AccessListTests
     /// </summary>
     private static readonly TimeSpan Silence = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// How long to wait for an answer that must come. Over loopback it comes within
+    /// milliseconds, but not on a machine running other test assemblies beside this one: a key
+    /// exchange there once took longer than five seconds, the client gave up, and the server,
+    /// failing to write to a closed connection, counted a failed handshake. Waiting longer costs
+    /// nothing when the answer comes.
+    /// </summary>
+    private static readonly TimeSpan Answer  = TimeSpan.FromSeconds(30);
+
 
     #region The lists, and whom each of them lets in
 
@@ -170,7 +179,7 @@ public class AccessListTests
     {
 
         using var tcpClient  = new TcpClient(client.Family);
-        using var timeout    = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout    = new CancellationTokenSource(Answer);
 
         await tcpClient.ConnectAsync(client.Host, fixture.SSHPort!.Value.ToUInt16(), timeout.Token);
 
@@ -197,12 +206,12 @@ public class AccessListTests
                                                                      Client             client)
     {
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(Answer);
 
         try
         {
             await using var sshClient = await fixture.ConnectSshAsync(ClientKey, client.Host, timeout.Token);
-            return await RawNtsKeOverSsh.ExchangeAsync(sshClient, SshRequest(), TimeSpan.FromSeconds(5), timeout.Token);
+            return await RawNtsKeOverSsh.ExchangeAsync(sshClient, SshRequest(), Answer, timeout.Token);
         }
         catch (Exception e)
         {
@@ -220,7 +229,7 @@ public class AccessListTests
     private static async Task<Int64> SettledAsync(Func<Int64> counter, Int64 expected)
     {
 
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
 
         while (counter() != expected && DateTime.UtcNow < deadline)
             await Task.Delay(10);
@@ -385,8 +394,8 @@ public class AccessListTests
 
         await using var fixture = await StartAsync(Case.List);
 
-        var denied     = await RawNtsKeClient.ExchangeAsync(Case.Denied.Host,  fixture.NTSKEPort, RawNtsKeCodec.ClientRequest(), TimeSpan.FromSeconds(5));
-        var allowed    = await RawNtsKeClient.ExchangeAsync(Case.Allowed.Host, fixture.NTSKEPort, RawNtsKeCodec.ClientRequest(), TimeSpan.FromSeconds(5));
+        var denied     = await RawNtsKeClient.ExchangeAsync(Case.Denied.Host,  fixture.NTSKEPort, RawNtsKeCodec.ClientRequest(), Answer);
+        var allowed    = await RawNtsKeClient.ExchangeAsync(Case.Allowed.Host, fixture.NTSKEPort, RawNtsKeCodec.ClientRequest(), Answer);
 
         var responses  = await SettledAsync(() => fixture.Server.Metrics.NTSKEResponsesSent, 1);
 
