@@ -16,4 +16,13 @@
     <None Include="..\ntp-over-ssh-relay\ntp-over-ssh-relay.py" Link="ntp-over-ssh-relay.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- norn, published for linux-x64 by SystemdSocketActivationTests and run inside WSL under
+         systemd-socket-activate. A path and not a ProjectReference: nothing here links it. -->
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>NornCLIProject</_Parameter1>
+      <_Parameter2>$(MSBuildThisFileDirectory)..\..\libs\Norn\NornCLI\NornCLI.csproj</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
 </Project>

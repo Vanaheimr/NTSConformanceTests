@@ -359,7 +359,7 @@ the reading from before it was built, which the server echoes.
 | 9109 | Source port randomization: queries leave from an ephemeral port, never 123, and not the same one twice | ✅ |
 | 9525 §6.3 | Certificate identity: which host names a certificate speaks for — a wildcard covers exactly one label, never the apex and never two; partial and misplaced wildcards are ignored rather than guessed at; the Common Name is not a fallback | ✅ |
 | 6125 | Certificate identity: the configured certificate is presented, and accepted by a third-party client | 🟡 |
-| systemd | Sockets handed over, as a `.socket` unit passes them on (`sd_listen_fds(3)`), Norn's `InheritedNTPSockets`, `InheritedNTSKESockets`, `InheritedNTPOverTLSSockets` and `InheritedSSHSocket`: plain NTPv4 and NTPv5, NTS-KE and NTS for NTPv4 and NTPv5 answered on them, also on sockets made from a bare handle as a service makes them from its descriptors; NTP over TLS (BSI TR-03109-5) and NTP over SSH answered on the sockets handed for them, by one server and by the next, their ports those of the sockets and not the ports given beside them; several sockets each answered, one of both families on `[::]` from 127.0.0.1 and ::1; no port of its own bound; without a URL to advertise, the port of the UDP socket handed named in the key exchange, in an NTPv4 Port Negotiation record and without a host, and a client told no port queries it there - RFC 8915 §4.1.8 has a client told nothing ask 123 - while a URL to advertise is named instead, and a port of its own is not named without one, as it may sit behind a port forwarded to it; a shutdown leaves them open, and a request and a key exchange that arrive before the next server starts are answered by it; the next server takes the cookies of the one before with the same master keys file and refuses them without one; a TCP socket for NTP, a UDP socket for NTS-KE, NTP over TLS or SSH, an SSH socket without an authenticator and one socket handed to two listeners refused. Norn's `SystemdSockets`, reading `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` as `sd_listen_fds_with_names(3)` does: sockets without a name of their own (`norn.socket`) by their kind, UDP to NTP and TCP to NTS-KE, one named `ntp-over-tls` where its name says, and each answered for what it is; a name that says nothing (`ntp-tls`) refused before any descriptor is made a socket. Hermetic, on loopback: no real socket unit under systemd is run here | ✅ |
+| systemd | Sockets handed over, as a `.socket` unit passes them on (`sd_listen_fds(3)`), Norn's `InheritedNTPSockets`, `InheritedNTSKESockets`, `InheritedNTPOverTLSSockets` and `InheritedSSHSocket`: plain NTPv4 and NTPv5, NTS-KE and NTS for NTPv4 and NTPv5 answered on them, also on sockets made from a bare handle as a service makes them from its descriptors; NTP over TLS (BSI TR-03109-5) and NTP over SSH answered on the sockets handed for them, by one server and by the next, their ports those of the sockets and not the ports given beside them; several sockets each answered, one of both families on `[::]` from 127.0.0.1 and ::1; no port of its own bound; without a URL to advertise, the port of the UDP socket handed named in the key exchange, in an NTPv4 Port Negotiation record and without a host, and a client told no port queries it there - RFC 8915 §4.1.8 has a client told nothing ask 123 - while a URL to advertise is named instead, and a port of its own is not named without one, as it may sit behind a port forwarded to it; a shutdown leaves them open, and a request and a key exchange that arrive before the next server starts are answered by it; the next server takes the cookies of the one before with the same master keys file and refuses them without one; a TCP socket for NTP, a UDP socket for NTS-KE, NTP over TLS or SSH, an SSH socket without an authenticator and one socket handed to two listeners refused. Norn's `SystemdSockets`, reading `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` as `sd_listen_fds_with_names(3)` does: sockets without a name of their own (`norn.socket`) by their kind, UDP to NTP and TCP to NTS-KE, one named `ntp-over-tls` where its name says, and each answered for what it is; a name that says nothing (`ntp-tls`) refused before any descriptor is made a socket. Hermetic, on loopback, and in the WSL interop lane with real file descriptors: `norn serve`, published for linux-x64, under two of systemd's own `systemd-socket-activate`, one inside the other as one unit with a `ListenDatagram=` and a `ListenStream=` - the request that woke it answered on the UDP socket, the key exchange on the TCP one naming the port of the UDP one, NTS answered, named `ntp:nts-ke` and after the unit alike; SIGTERM ending it with 0 after it shut down; a socket named `ssh` ending it with 1. No systemd as PID 1 is run: WSL has none | ✅ |
 
 ### NTPv5 — draft-ietf-ntp-ntpv5-10
 
@@ -616,7 +616,8 @@ conformance/
   NTSConformance.CLI.Tests/              the `norn` executable, run as a process
 interop/
   NTSInterop.LinuxTools.Tests/           chronyd, ntpd-rs, gnutls-cli, the NTPv5 peers chrony-ntp5 and ntp5-exp,
-                                         and OpenSSH's sshd and ssh for NTP over SSH, via WSL
+                                         OpenSSH's sshd and ssh for NTP over SSH, and systemd-socket-activate
+                                         for norn serve under socket activation, via WSL
   ntp-over-ssh-relay/                    NTP over SSH between an SSH channel and UDP, for OpenSSH and
                                          NTP software that knows only UDP
   setup-ntpv5-peers.sh                   builds the NTPv5 peers from source, pinned to draft -10
@@ -728,13 +729,15 @@ All three resolve over HTTPS from the public GitHub mirrors, so no account or ke
 For the WSL interop tests:
 
 ```bash
-wsl -u root apt-get install -y chrony ntpd-rs gnutls-bin openssl openssh-server openssh-client python3
+wsl -u root apt-get install -y chrony ntpd-rs gnutls-bin openssl openssh-server openssh-client python3 systemd
 ```
 
 chrony must be built with NTS support — `chronyd --version` should show `+NTS`. Debian's is.
 OpenSSH and python3 are for NTP over SSH: the tests start an sshd of their own, as root, on a
 port, with a host key and an `authorized_keys` of their own, and leave the distribution's
-sshd alone.
+sshd alone. systemd is for `systemd-socket-activate`, which hands `norn serve` its sockets as a
+socket unit does; `SystemdSocketActivationTests` publishes norn for linux-x64 itself, as WSL has
+no .NET 11.
 
 The NTPv5 peers, chrony-ntp5 and ntp5-exp, are built from source into `/opt/ntpv5-interop`
 (a few minutes; the script installs the build dependencies with apt-get):

@@ -85,10 +85,14 @@ jobs:
       # openssh-server, openssh-client and python3 are the peers of NTP over
       # SSH: sshd serves the subsystem ntp@open.charging.cloud through the
       # relay interop/ntp-over-ssh-relay, a Python script, and ssh asks Norn's
-      # server through the same relay (OpenSshNtpOverSshTests).
+      # server through the same relay (OpenSshNtpOverSshTests). systemd is for
+      # systemd-socket-activate alone, which hands norn serve its sockets as a
+      # .socket unit does (SystemdSocketActivationTests); nothing here runs
+      # systemd itself, and without it those tests would skip and the guard
+      # below turn the night red.
       - name: Install the NTS tools (Debian container)
         if: runner.os == 'Linux'
-        run: apt-get install -y --no-install-recommends chrony ntpd-rs gnutls-bin openssl iproute2 procps openssh-server openssh-client python3
+        run: apt-get install -y --no-install-recommends chrony ntpd-rs gnutls-bin openssl iproute2 procps openssh-server openssh-client python3 systemd
 
       # Same reason as in ci.yml: without core.longpaths the Windows submodule
       # checkout dies on Hermod's FontAwesome paths with "Filename too long".
