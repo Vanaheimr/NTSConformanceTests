@@ -662,6 +662,14 @@ public class NtpOverSshServerTests
     /// § 10.8: the server limits the NTP channels per connection - Norn to two. A third is ended
     /// at once, with exit-status 1; once one of the two is closed, a new one is served again.
     /// </summary>
+    /// <remarks>
+    /// The first two are served before the third is opened. Norn counts a channel once the
+    /// handler of its subsystem runs, and Hermod runs the handler of every channel on a task of
+    /// its own, so of channels opened one right after the other the later one can be counted
+    /// first. Under load the second channel was once the one ended, and the third was served:
+    /// two channels all the same, as section 10.8 asks, but not the third ended. A channel that
+    /// has answered has been counted.
+    /// </remarks>
     [Test]
     public async Task AThirdChannel_OnOneConnection_IsEndedAtOnce()
     {
@@ -670,20 +678,28 @@ public class NtpOverSshServerTests
 
         var first  = await RawNtpOverSsh.OpenAsync(connection);
         await using var second = await RawNtpOverSsh.OpenAsync(connection);
-        await using var third  = await RawNtpOverSsh.OpenAsync(connection);
 
         Assert.That(first,  Is.Not.Null, "the first channel");
         Assert.That(second, Is.Not.Null, "the second channel");
-        Assert.That(third,  Is.Not.Null, "the third channel: the subsystem itself is not refused");
 
+        async Task BothAreServed(String when)
+        {
+            foreach (var (channel, name) in new[] { (first!, $"the first channel, {when}"), (second!, $"the second channel, {when}") })
+            {
+                var request = RawNtpPacket.ClientRequest();
+                await channel.SendAsync(RawNtpWriter.Write(request));
+                AssertAnswers(ParseV4(await channel.ReceiveAsync(), name), request, name);
+            }
+        }
+
+        await BothAreServed("before the third is opened");
+
+        await using var third  = await RawNtpOverSsh.OpenAsync(connection);
+
+        Assert.That(third,  Is.Not.Null, "the third channel: the subsystem itself is not refused");
         Assert.That(await third!.ExitStatusAsync(), Is.EqualTo(1U), "the exit-status of the third channel");
 
-        foreach (var (channel, name) in new[] { (first!, "the first channel"), (second!, "the second channel") })
-        {
-            var request = RawNtpPacket.ClientRequest();
-            await channel.SendAsync(RawNtpWriter.Write(request));
-            AssertAnswers(ParseV4(await channel.ReceiveAsync(), name), request, name);
-        }
+        await BothAreServed("after the third was ended");
 
         await first!.DisposeAsync();
 
