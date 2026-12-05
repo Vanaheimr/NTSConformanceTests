@@ -68,11 +68,15 @@ public class SystemdSocketActivationTests
         var published = Path.Combine(Path.GetTempPath(), $"norn-linux-x64-{Guid.NewGuid():N}");
 
         // An artifacts path of its own, so that publishing for another runtime leaves the obj
-        // and bin directories of the ordinary build alone.
+        // and bin directories of the ordinary build alone. No build servers: the MSBuild nodes
+        // kept for reuse inherit the standard output and error of the publish and hold them
+        // open until they leave, idle, many minutes later - on Linux, where the nightly's
+        // interop step waited 15 minutes for the end of an output whose process had ended.
         var publish   = Dotnet([ "publish", Path.GetFullPath(project),
                                  "-c", "Release", "-r", "linux-x64", "--self-contained",
                                  "--artifacts-path", Path.Combine(published, "artifacts"),
                                  "-o", Path.Combine(published, "norn"),
+                                 "--disable-build-servers",
                                  "-nologo" ],
                                TimeSpan.FromMinutes(5));
 
@@ -342,7 +346,10 @@ public class SystemdSocketActivationTests
         foreach (var name in new[] { "MSBUILD_EXE_PATH", "MSBuildExtensionsPath", "MSBuildSDKsPath", "MSBuildLoadMicrosoftTargetsReadOnly" })
             startInfo.Environment.Remove(name);
 
-        startInfo.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
+        startInfo.Environment["DOTNET_CLI_UI_LANGUAGE"]  = "en";
+
+        // As --disable-build-servers does, for a node started all the same.
+        startInfo.Environment["MSBUILDDISABLENODEREUSE"] = "1";
 
         using var process = Process.Start(startInfo)
                                 ?? throw new InvalidOperationException("dotnet could not be started");
@@ -353,12 +360,23 @@ public class SystemdSocketActivationTests
         if (!process.WaitForExit(Timeout))
         {
             try { process.Kill(entireProcessTree: true); } catch { }
-            return (-1, $"timeout after {Timeout}\n{stdOut.Result}\n{stdErr.Result}");
+            return (-1, $"timeout after {Timeout}\n{Printed(stdOut)}\n{Printed(stdErr)}");
         }
 
-        return (process.ExitCode, $"{stdOut.Result}\n{stdErr.Result}");
+        return (process.ExitCode, $"{Printed(stdOut)}\n{Printed(stdErr)}");
 
     }
+
+    /// <summary>
+    /// What dotnet printed, once the output has ended - within a minute of its end. A process it
+    /// started and left running may hold the output open after dotnet itself has ended; waiting
+    /// for that cost the nightly 15 minutes once.
+    /// </summary>
+    private static String Printed(Task<String> Output)
+
+        => Output.Wait(TimeSpan.FromMinutes(1))
+               ? Output.Result
+               : "(its output was still held open, a minute after dotnet had ended, by a process it started)";
 
     #endregion
 
