@@ -6,11 +6,16 @@ using NUnit.Framework;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Hermod.SSH;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
+using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
 
 using NTSConformance.Core;
 using NTSConformance.Core.RawNtp;
+using NTSConformance.Core.RawNtpOverSsh;
+using NTSConformance.Core.RawNtpOverTls;
 using NTSConformance.Core.RawNtpV5;
 using NTSConformance.Core.RawNtsKe;
 
@@ -20,13 +25,16 @@ namespace NTSConformance.Server.Tests;
 /// Sockets the server is handed rather than binds itself - what systemd does for a .socket
 /// unit: it binds the ports, starts the service on the first packet or connection, and passes
 /// the sockets on as file descriptors from 3 on (sd_listen_fds(3)). Norn takes them as
-/// <c>InheritedNTPSockets</c> (UDP, for NTP) and <c>InheritedNTSKESockets</c> (listening TCP,
-/// for NTS-KE over TLS).
+/// <c>InheritedNTPSockets</c> (UDP, for NTP), <c>InheritedNTSKESockets</c> (listening TCP,
+/// for NTS-KE over TLS), <c>InheritedNTPOverTLSSockets</c> (listening TCP, for NTP over TLS
+/// after BSI TR-03109-5) and <c>InheritedSSHSocket</c> (one listening TCP socket, for its SSH
+/// listener).
 ///
 /// What a socket unit depends on, and so what is checked here:
 /// <list type="bullet">
 ///   <item>NTP of every kind and NTS-KE are answered on the sockets handed, also on a socket
-///         made from a bare handle, as a service makes one from its descriptor;</item>
+///         made from a bare handle, as a service makes one from its descriptor - and NTP over
+///         TLS and over SSH on theirs, by one server and the next;</item>
 ///   <item>the server binds no port of its own for what it was handed sockets for;</item>
 ///   <item>the key exchange names the port of the UDP socket handed, where no URL says
 ///         otherwise - a client told no port asks 123 (RFC 8915 § 4.1.8);</item>
@@ -34,7 +42,8 @@ namespace NTSConformance.Server.Tests;
 ///         arrived in between, a request or a connection, waits in the socket for it;</item>
 ///   <item>the next server takes the cookies of the one before, where both keep their master
 ///         keys in the same file - a restart is no new key exchange for the clients;</item>
-///   <item>a socket of the wrong kind is refused when the server is made.</item>
+///   <item>a socket of the wrong kind is refused when the server is made, and so is one
+///         socket handed to two listeners.</item>
 /// </list>
 ///
 /// Each test binds its sockets on loopback port 0, so no port is reserved and lost.
@@ -495,12 +504,187 @@ public class InheritedSocketsTests
 
     #endregion
 
+    #region NTP over TLS and SSH on the sockets handed
+
+    /// <summary>
+    /// NTP over TLS after BSI TR-03109-5 § 7 accepted on a socket handed, by one server and by
+    /// the next made after it: its port is that of the socket, a request of 48 octets in a TLS
+    /// connection is answered, and a shutdown leaves the socket open.
+    /// </summary>
+    [Test]
+    public async Task NTPOverTLS_IsAnsweredOnTheSocketHanded_ByOneServerAndTheNext()
+    {
+
+        using var udp = BoundUDP(IPAddress.Loopback);
+        using var tls = ListeningTCP(IPAddress.Loopback);
+
+        for (var generation = 1; generation <= 2; generation++)
+        {
+
+            var server = new NTSServer(NTSKEOverTLS:                false,
+                                       MasterKeysFilePath:          null,
+                                       InheritedNTPSockets:         [ udp ],
+                                       InheritedNTPOverTLSSockets:  [ tls ]);
+
+            try
+            {
+
+                Assert.That(server.NTPOverTLSPort, Is.EqualTo(PortOf(tls)), $"server {generation}: the NTP-over-TLS port is that of the socket handed");
+
+                await server.Start();
+
+                await using var connection = await RawNtpOverTlsConnection.ConnectAsync(PortOf(tls).ToUInt16());
+
+                var request  = RawNtpPacket.ClientRequest();
+
+                Assert.That(RawNtpReader.TryRead(await connection.ExchangeAsync(RawNtpWriter.WriteHeaderOnly(request)), out var response, out var error),
+                            Is.True, $"server {generation}: {error}");
+
+                Assert.Multiple(() => {
+                    Assert.That(response!.Mode,            Is.EqualTo(RawNtpMode.Server),         $"server {generation}: the mode of the answer over TLS");
+                    Assert.That(response.OriginTimestamp,  Is.EqualTo(request.TransmitTimestamp), $"server {generation}: the answer over TLS is to another request");
+                });
+
+            }
+            finally
+            {
+                await server.DisposeAsync();
+            }
+
+            Assert.That(tls.LocalEndPoint, Is.Not.Null, $"server {generation} closed the NTP-over-TLS socket it was handed");
+
+        }
+
+    }
+
+
+    /// <summary>
+    /// The SSH listener accepts on the socket handed, by one server and by the next made after
+    /// it with the same host key, as a service keeps its key from one start to the next: its
+    /// port is that of the socket, a client pinning the key logs in, and NTP over SSH - section
+    /// 10 of the white paper "NTS Key Establishment over SSH" - is answered in the channel.
+    /// </summary>
+    [Test]
+    public async Task NTPOverSSH_IsAnsweredOnTheSocketHanded_ByOneServerAndTheNext()
+    {
+
+        using var udp       = BoundUDP(IPAddress.Loopback);
+        using var ssh       = ListeningTCP(IPAddress.Loopback);
+
+        var       hostKey   = SshHostKey.GenerateEd25519();
+        var       clientKey = SshHostKey.GenerateEd25519();
+
+        for (var generation = 1; generation <= 2; generation++)
+        {
+
+            var server = new NTSServer(NTSKEOverTLS:        false,
+                                       MasterKeysFilePath:  null,
+                                       SSHHostKeys:         [ hostKey ],
+                                       SSHAuthenticator:    SshUserAuthenticator.ForAuthorizedKeys(clientKey.PublicKeyBlob),
+                                       NTPOverSSH:          true,
+                                       InheritedNTPSockets: [ udp ],
+                                       InheritedSSHSocket:  ssh);
+
+            try
+            {
+
+                Assert.That(server.SSHPort, Is.EqualTo(PortOf(ssh)), $"server {generation}: the SSH port is that of the socket handed");
+
+                await server.Start();
+
+                await using var connection = await SSHClient.Connect("127.0.0.1",
+                                                                     PortOf(ssh),
+                                                                     new SSHClientOptions {
+                                                                         Username       = User_Id.Parse("ntske"),
+                                                                         Credentials    = [ clientKey ],
+                                                                         VerifyHostKey  = blob => blob.AsSpan().SequenceEqual(hostKey.PublicKeyBlob)
+                                                                     });
+
+                await using var channel    = await RawNtpOverSsh.OpenAsync(connection);
+
+                Assert.That(channel, Is.Not.Null, $"server {generation}: the subsystem {RawNtpOverSsh.SubsystemName} was refused");
+
+                var request  = RawNtpPacket.ClientRequest();
+
+                await channel!.SendAsync(RawNtpWriter.Write(request));
+
+                var message  = await channel.ReceiveAsync();
+
+                Assert.That(message, Is.Not.Null, $"server {generation}: no answer in the channel");
+                Assert.That(RawNtpReader.TryRead(message!, out var response, out var error), Is.True, $"server {generation}: {error}");
+
+                Assert.Multiple(() => {
+                    Assert.That(response!.Mode,            Is.EqualTo(RawNtpMode.Server),         $"server {generation}: the mode of the answer over SSH");
+                    Assert.That(response.OriginTimestamp,  Is.EqualTo(request.TransmitTimestamp), $"server {generation}: the answer over SSH is to another request");
+                });
+
+            }
+            finally
+            {
+                await server.DisposeAsync();
+            }
+
+            Assert.That(ssh.LocalEndPoint, Is.Not.Null, $"server {generation} closed the SSH socket it was handed");
+
+        }
+
+    }
+
+
+    /// <summary>
+    /// Handed sockets for NTP over TLS and SSH, the server binds neither port it was given as
+    /// well: they are left free, as in <see cref="NoPortOfItsOwn_IsBound"/>.
+    /// </summary>
+    [Test]
+    public async Task NoPortOfItsOwn_IsBound_ForNTPOverTLSOrSSH()
+    {
+
+        using var udp  = BoundUDP(IPAddress.Loopback);
+        using var tls  = ListeningTCP(IPAddress.Loopback);
+        using var ssh  = ListeningTCP(IPAddress.Loopback);
+
+        IPPort tlsPort;
+        IPPort sshPort;
+
+        using (var reservedTLS = FreePort.ReserveTcp())
+        using (var reservedSSH = FreePort.ReserveTcp())
+        {
+            tlsPort  = reservedTLS.Port;
+            sshPort  = reservedSSH.Port;
+        }
+
+        await using var server = new NTSServer(NTSKEOverTLS:                false,
+                                               MasterKeysFilePath:          null,
+                                               NTPOverTLSPort:              tlsPort,
+                                               SSHPort:                     sshPort,
+                                               SSHAuthenticator:            SshUserAuthenticator.ForAuthorizedKeys(SshHostKey.GenerateEd25519().PublicKeyBlob),
+                                               InheritedNTPSockets:         [ udp ],
+                                               InheritedNTPOverTLSSockets:  [ tls ],
+                                               InheritedSSHSocket:          ssh);
+
+        await server.Start();
+
+        using var ownTLS = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+        using var ownSSH = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+
+        Assert.Multiple(() => {
+            Assert.That(server.NTPOverTLSPort, Is.EqualTo(PortOf(tls)), "the NTP-over-TLS port is that of the socket handed, not the one given");
+            Assert.That(server.SSHPort,        Is.EqualTo(PortOf(ssh)), "the SSH port is that of the socket handed, not the one given");
+            Assert.DoesNotThrow(() => ownTLS.Bind(new IPEndPoint(IPAddress.Any, tlsPort.ToUInt16())), $"TCP port {tlsPort} is taken: the server bound its own NTP-over-TLS port");
+            Assert.DoesNotThrow(() => ownSSH.Bind(new IPEndPoint(IPAddress.Any, sshPort.ToUInt16())), $"TCP port {sshPort} is taken: the server bound its own SSH port");
+        });
+
+    }
+
+    #endregion
+
     #region Sockets of the wrong kind
 
     /// <summary>
-    /// NTP is answered on UDP alone and NTS-KE accepted on TCP alone: a unit that hands the
-    /// sockets in the wrong order, or a wrong one, is refused when the server is made, before
-    /// anything waits on them.
+    /// NTP is answered on UDP alone and NTS-KE, NTP over TLS and SSH accepted on TCP alone: a
+    /// unit that hands the sockets in the wrong order, or a wrong one, is refused when the
+    /// server is made, before anything waits on them. So is one socket handed to two
+    /// listeners, each of which would take the other's connections.
     /// </summary>
     [Test]
     public void SocketsOfTheWrongKind_AreRefused()
@@ -509,9 +693,16 @@ public class InheritedSocketsTests
         using var udp = BoundUDP(IPAddress.Loopback);
         using var tcp = ListeningTCP(IPAddress.Loopback);
 
+        var authenticator = SshUserAuthenticator.ForAuthorizedKeys(SshHostKey.GenerateEd25519().PublicKeyBlob);
+
         Assert.Multiple(() => {
             Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTPSockets:   [ tcp ]), "a TCP socket for NTP");
             Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTSKESockets: [ udp ]), "a UDP socket for NTS-KE");
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTPOverTLSSockets: [ udp ]), "a UDP socket for NTP over TLS");
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedSSHSocket: udp, SSHAuthenticator: authenticator), "a UDP socket for SSH");
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedSSHSocket: tcp), "an SSH socket without an authenticator");
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTSKESockets: [ tcp ], InheritedNTPOverTLSSockets: [ tcp ]), "one socket for NTS-KE and NTP over TLS");
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTSKESockets: [ tcp ], InheritedSSHSocket: tcp, SSHAuthenticator: authenticator), "one socket for NTS-KE and SSH");
         });
 
     }
