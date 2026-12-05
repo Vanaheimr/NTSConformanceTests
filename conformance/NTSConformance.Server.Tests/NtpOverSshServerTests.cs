@@ -9,8 +9,11 @@ using NTSConformance.Core.RawNtp;
 using NTSConformance.Core.RawNtpOverSsh;
 using NTSConformance.Core.RawNtpV5;
 
+using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
 using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 
@@ -729,6 +732,109 @@ public class NtpOverSshServerTests
             var request = RawNtpPacket.ClientRequest();
             await fourth!.SendAsync(RawNtpWriter.Write(request));
             AssertAnswers(ParseV4(await fourth.ReceiveAsync(), "the channel opened after the first was closed"), request, "the channel opened after the first was closed");
+        }
+
+    }
+
+
+    /// <summary>
+    /// § 10.8, with the channels counted in the order they were opened: the one ended is the
+    /// third, also where the SSH server runs its handler before the second's. Norn's own SSH
+    /// listener counts a channel as its subsystem is asked for, before the request is confirmed
+    /// (NTPOverSSHHandlerFor); counted in the handler, which Hermod runs on a task of its own for
+    /// every channel, the second channel had once been the one ended under load.
+    /// </summary>
+    /// <remarks>
+    /// An SSH server of the test's own, serving the subsystem with Norn's handlers as a shared
+    /// listener of a charging infrastructure node would, holds back the handler of the second
+    /// channel until the third has been ended - the order load had made. A Norn server of its
+    /// own as well: Hermod numbers the connections of each SSH server from one, and Norn counts
+    /// the channels by that number, so a connection of this listener would share its count
+    /// with the one of the same number at the fixture's server.
+    /// </remarks>
+    [Test]
+    public async Task AThirdChannel_IsTheOneEnded_WhenItsHandlerRunsBeforeTheSecondOnes()
+    {
+
+        await using var norn        = await NornServerFixture.StartAsync();
+
+        var hostKey                 = SshHostKey.GenerateEd25519();
+        var asked                   = 0;
+        var secondMayRun            = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        SshServer? listener         = null;
+        IPPort     port             = default;
+
+        for (var attempt = 1; listener is null; attempt++)
+        {
+
+            using (var reservation = FreePort.ReserveTcp())
+                port = reservation.Port;
+
+            var server = new SshServer(
+                             new SshServerOptions {
+                                 HostKeys       = [ hostKey ],
+                                 Authenticator  = SshUserAuthenticator.ForAuthorizedKeys(ClientKey.PublicKeyBlob),
+                                 Subsystems     = (session, name, cancellationToken) => {
+
+                                                      if (name != RawNtpOverSsh.SubsystemName)
+                                                          return ValueTask.FromResult<SshSubsystemHandler?>(null);
+
+                                                      var handler = norn.Server.NTPOverSSHHandlerFor(session, cancellationToken);
+
+                                                      return ValueTask.FromResult<SshSubsystemHandler?>(
+                                                                 Interlocked.Increment(ref asked) == 2
+                                                                     ? async (context, token) => {
+                                                                           await secondMayRun.Task.WaitAsync(token);
+                                                                           await handler(context, token);
+                                                                       }
+                                                                     : handler
+                                                             );
+
+                                                  }
+                             }
+                         );
+
+            try
+            {
+                await server.StartAsync(new IPSocket(IPv4Address.Localhost, port));
+                listener = server;
+            }
+            catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode == System.Net.Sockets.SocketError.AddressAlreadyInUse && attempt < 5)
+            {
+                await server.DisposeAsync();
+                await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt));
+            }
+
+        }
+
+        await using var _           = listener;
+
+        await using var connection  = await SSHClient.Connect("127.0.0.1",
+                                                              port,
+                                                              new SSHClientOptions {
+                                                                  Username       = User_Id.Parse("ntp"),
+                                                                  Credentials    = [ ClientKey ],
+                                                                  VerifyHostKey  = blob => blob.AsSpan().SequenceEqual(hostKey.PublicKeyBlob)
+                                                              });
+
+        await using var first       = await RawNtpOverSsh.OpenAsync(connection);
+        await using var second      = await RawNtpOverSsh.OpenAsync(connection);
+        await using var third       = await RawNtpOverSsh.OpenAsync(connection);
+
+        Assert.That(first,  Is.Not.Null, "the first channel");
+        Assert.That(second, Is.Not.Null, "the second channel, its handler held back");
+        Assert.That(third,  Is.Not.Null, "the third channel: the subsystem itself is not refused");
+
+        Assert.That(await third!.ExitStatusAsync(), Is.EqualTo(1U), "the exit-status of the third channel, its handler run before the second's");
+
+        secondMayRun.SetResult();
+
+        foreach (var (channel, name) in new[] { (first!, "the first channel"), (second!, "the second channel") })
+        {
+            var request = RawNtpPacket.ClientRequest();
+            await channel.SendAsync(RawNtpWriter.Write(request));
+            AssertAnswers(ParseV4(await channel.ReceiveAsync(), name), request, name);
         }
 
     }

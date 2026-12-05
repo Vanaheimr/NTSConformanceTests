@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 5 December 2026, on .NET 11: **1814 tests green** in the hermetic gate (Norn's
-own 575 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
+Verified state on 5 December 2026, on .NET 11: **1817 tests green** in the hermetic gate (Norn's
+own 577 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
 second of two signed responses, was fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915));
 an earlier one, AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
@@ -280,7 +280,7 @@ with a script in the subsystem.
 | §10.4 | The client: an answer to another request (origin in NTPv4, client cookie in NTPv5) passed over for the one that matches, and the late answer of a query that timed out not taken for the next one | ✅ |
 | §10.5 | Exit-status 1 and the end of the channel for lengths 0, 1 and 47, for a length above what the server reads, without waiting for it, and for a message cut off by the EOF; exit-status 0 for the client's EOF, after the answer; a new channel served on the connection after a protocol error; the client's close an EOF to the server; a channel the server ended failing the query at once, not after its timeout, and the next one without sending it; a length below 48 from the server ending the channel | ✅ |
 | §10.6 | T2 and T3 between T1 and T4 of one clock; the shortest delay of twenty exchanges on loopback below 4 ms, which a T2 read 5 ms late does not meet | ✅ |
-| §10.8 | Two NTP channels per connection: a third ended at once with exit-status 1, and a channel served again once one of the two is closed | ✅ |
+| §10.8 | Two NTP channels per connection: a third ended at once with exit-status 1, and a channel served again once one of the two is closed. Counted in the order they were opened, as OpenSSH's `MaxSessions` counts: the third is the one ended also where the SSH server runs its handler before the second's | ✅ |
 
 Neither end has to be Norn's. `interop/ntp-over-ssh-relay/ntp-over-ssh-relay.py`, Python 3 and
 its standard library, relays between an SSH channel on stdin and stdout and UDP, so that
