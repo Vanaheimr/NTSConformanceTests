@@ -75,11 +75,14 @@ public class ServerHeaderFieldTests
             Assert.That(response.Stratum, Is.InRange((Byte) 1, (Byte) 15), "a usable stratum");
 
             Assert.That(response.ReceiveTimestamp,  Is.Not.EqualTo(0UL), "the receive timestamp");
-            Assert.That(response.TransmitTimestamp, Is.Not.EqualTo(0UL), "the transmit timestamp");
+            // Nullable in Norn's NTPPacket, and null is not 0: without its own check a missing
+            // transmit timestamp would pass the one below.
+            Assert.That(response.TransmitTimestamp, Is.Not.Null.And.Not.EqualTo(0UL), "the transmit timestamp");
 
-            Assert.That(response.ReceiveTimestamp,
-                        Is.LessThanOrEqualTo(response.TransmitTimestamp),
-                        "a packet cannot be sent before it was received");
+            if (response.TransmitTimestamp is UInt64 transmitTimestamp)
+                Assert.That(response.ReceiveTimestamp,
+                            Is.LessThanOrEqualTo(transmitTimestamp),
+                            "a packet cannot be sent before it was received");
 
         });
 
