@@ -304,30 +304,39 @@ over four paths on loopback, where both read one clock and the true offset is ze
 NTS over UDP, NTP over SSH on a connection of its own, and NTP over SSH on a connection whose
 second channel carries 4 KB messages all the time. It reports delay and offset, raw and after the
 clock filter of RFC 5905 section 10 that section 10.6 requires. On a Windows 11 machine with 16
-logical processors on 2026-12-05, two runs of 400 samples per path, on a machine busy with other
-builds, so p99 and the maximum are its stalls more than the paths':
+logical processors on 2026-12-05, two to three runs of 400 samples per path, on a machine busy
+with other builds, so p99 and the maximum are its stalls more than the paths' (the UDP rows with
+T1 as below):
 
 | Path | Delay, median | Offset, median (bias) | Offset error, p95 | After the clock filter, p95 |
 |---|---:|---:|---:|---:|
-| NTP over UDP | 0.10–0.11 ms | −0.01 ms | 0.07–0.13 ms | 0.08–0.14 ms |
-| NTS over UDP | 0.12 ms | −0.02 ms | 0.08 ms | 0.08–0.10 ms |
+| NTP over UDP | 0.14–0.16 ms | −0.01 to +0.02 ms | 0.05–0.11 ms | 0.02–0.03 ms |
+| NTS over UDP | 0.17–0.21 ms | 0.00 to +0.01 ms | 0.06–0.11 ms | 0.02–0.03 ms |
 | NTP over SSH, dedicated | 0.36–0.40 ms | +0.08 ms | 0.30–0.43 ms | 0.09–0.12 ms |
 | NTP over SSH, shared with load | 0.40–0.72 ms | −0.01 ms | 0.79–2.5 ms | 0.08–0.12 ms |
 
-The clock filter takes every path back to about a tenth of a millisecond. SSH costs a delay
-three to four times that of UDP, a spread under load ten times as wide, and a bias of +0.08 ms on
+The clock filter takes UDP to a few hundredths of a millisecond and SSH to about a tenth. SSH
+costs a delay two to three times that of UDP, a spread under load ten times as wide, and a bias of +0.08 ms on
 a connection of its own: T1 is read right before the request is written to the channel, as
-section 10.6 has it for NTPv4, and the write to SSH is charged to the way there. What loopback
-cannot show is what section 10.6 fears most: a lost segment's retransmission timeout, a window
-to wait for, a slow link.
+section 10.6 has it for NTPv4, and the write to SSH is charged to the way there. Read after the
+write instead, T1 took the bias away on a connection of its own (−0.01 ms), but under load the
+write returned long after the request had arrived, T1 came after the server's T2 in one sample
+of eight, and the clock filter, which keeps the shortest delay, kept those: its p95 grew from
+0.03 ms to 0.5–2.8 ms. A T1 read early only makes a delay longer, where the filter discards it,
+so section 10.6 stays as it is. What loopback cannot show is what section 10.6 fears most: a
+lost segment's retransmission timeout, a window to wait for, a slow link.
 
 The measurement found a bias of UDP first, +0.10 to +0.12 ms on NTP and NTS alike, which no
 filter could remove. Norn's client asks from a socket of its own for every query (RFC 9109), and
-the first datagram of a socket costs 150 µs and more on Windows, against some 20 µs for the next;
-read before the send, T1 charged it to the way there. Norn now reads T1 after the send, as its
-NTPv5 client did already, and the request still carries the reading from before it, which the
-server echoes. On loopback the server can then have answered before the client reads T1, and a
-delay comes out a few tens of microseconds below zero, which RFC 5905 § 8 meets with max(δ, ρ).
+the first datagram of a socket costs 100 to 250 µs on Windows before it leaves, against some
+20 µs for the next; read before the send, T1 charged it to the way there. Read after the send, T1
+was late whenever the thread stalled once the datagram had left: on loopback the server answers
+inside the send, T4 is late as well, the delay comes out short and the offset off by the stall,
+up to 1 ms, and the clock filter kept such a sample in 8 to 27 of 100 windows. Norn now takes the
+reading right before the send and adds the send, up to twice the shortest send seen: T1 came
+after T2 in 1 of 2,400 samples, by 26 µs, the filter kept none, and its maximum fell from
+0.11–1.07 ms to 0.03–0.07 ms, for a median delay some 50 µs longer. The request still carries
+the reading from before it was built, which the server echoes.
 
 ### Transport and PKI
 
