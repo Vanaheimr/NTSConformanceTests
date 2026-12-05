@@ -52,7 +52,7 @@ public class ClockDisplacementTests
     /// <summary>
     /// What one exchange between two displaced clocks yielded.
     /// </summary>
-    /// <param name="Offset">θ, computed here from the four wire timestamps.</param>
+    /// <param name="Offset">θ, computed here from T2, T3 and T4 on the wire and the client's own T1.</param>
     /// <param name="Delay">δ, likewise.</param>
     /// <param name="NornOffset">Norn's own θ, for comparison.</param>
     private sealed record Measurement(TimeSpan   Offset,
@@ -62,7 +62,8 @@ public class ClockDisplacementTests
 
     /// <summary>
     /// Run one NTS exchange with each end on its own displaced clock, and compute θ and δ from
-    /// the wire timestamps using this suite's own decoder.
+    /// the timestamps using this suite's own decoder: T2 to T4 as on the wire, T1 as the client
+    /// recorded it once the request was sent.
     /// </summary>
     private static async Task<Measurement> Measure(TimeSpan serverDisplacement,
                                                    TimeSpan clientDisplacement)
@@ -95,7 +96,19 @@ public class ClockDisplacementTests
 
         Assert.That(response.DestinationTimestamp, Is.Not.Null, "the client must record T4");
 
-        var t1       = RawNtpTimestamp.ToDateTime(response.OriginateTimestamp);          // client sent
+        // T1 as the client recorded it: on UDP its clock once the request was sent, which the
+        // first datagram of a fresh socket makes later than the reading the request carries and
+        // the server echoes. Read from the client's displaced clock like the echo, it stays
+        // within the delay of it; read from any other clock, the delay below would show it.
+        Assert.That(response.RequestTransmitTimestamp, Is.Not.Null, "the client must record T1 after the send");
+
+        var echo     = RawNtpTimestamp.ToDateTime(response.OriginateTimestamp);
+        var t1       = RawNtpTimestamp.ToDateTime(response.RequestTransmitTimestamp!.Value); // client sent
+
+        Assert.That(t1 - echo,
+                    Is.GreaterThanOrEqualTo(TimeSpan.Zero).And.LessThan(maxPlausibleDelay),
+                    "T1 is read after the reading the request carries, from the same clock");
+
         var t2       = RawNtpTimestamp.ToDateTime(response.ReceiveTimestamp);            // server received
         var t3       = RawNtpTimestamp.ToDateTime(response.TransmitTimestamp ?? 0);      // server sent
         var t4       = RawNtpTimestamp.ToDateTime(response.DestinationTimestamp!.Value); // client received
@@ -117,14 +130,17 @@ public class ClockDisplacementTests
     private static void AssertTheDelayAndNornAgree(Measurement measurement, String context)
     {
 
+        // Down to a little below zero: on loopback the server can have answered before the
+        // client, back from its send, reads T1 - tens of microseconds, which RFC 5905 § 8 meets
+        // with max(δ, ρ). A displacement leaking into the delay is seconds.
         Assert.That(measurement.Delay,
-                    Is.GreaterThanOrEqualTo(TimeSpan.Zero).And.LessThan(maxPlausibleDelay),
+                    Is.GreaterThan(-tolerance).And.LessThan(maxPlausibleDelay),
                     $"the round-trip delay must stay a network measurement, but was " +
                     $"{measurement.Delay.TotalSeconds:F3} s — a displacement has leaked into it ({context})");
 
         Assert.That(measurement.NornOffset,
                     Is.EqualTo(measurement.Offset),
-                    $"Norn's own offset should equal the one computed here from the same wire " +
+                    $"Norn's own offset should equal the one computed here from the same " +
                     $"timestamps ({context})");
 
     }

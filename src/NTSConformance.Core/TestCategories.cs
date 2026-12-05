@@ -32,4 +32,10 @@ public static class TestCategories
     /// </summary>
     public const String Loopback    = "Loopback";
 
+    /// <summary>
+    /// A measurement rather than a test: it reports numbers and asserts only that it could take
+    /// them. Its tests are [Explicit] and run only when this category is named in the filter.
+    /// </summary>
+    public const String Measurement = "Measurement";
+
 }

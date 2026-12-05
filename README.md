@@ -298,6 +298,37 @@ back; in front of `ssh -s` it is a UDP port that any NTP client can be pointed a
 The last row needs WSL to reach Norn's SSH listener on the Windows host, which the firewall rule
 of the Release testhost allows; natively, as in the nightly's Debian container, it always runs.
 
+How much accuracy NTP over SSH costs against UDP (section 10.6) is measured, not tested:
+`NtpOverSshAccuracyMeasurement`, category `Measurement`, asks one Norn server from Norn's client
+over four paths on loopback, where both read one clock and the true offset is zero: NTP over UDP,
+NTS over UDP, NTP over SSH on a connection of its own, and NTP over SSH on a connection whose
+second channel carries 4 KB messages all the time. It reports delay and offset, raw and after the
+clock filter of RFC 5905 section 10 that section 10.6 requires. On a Windows 11 machine with 16
+logical processors on 2026-12-05, two runs of 400 samples per path, on a machine busy with other
+builds, so p99 and the maximum are its stalls more than the paths':
+
+| Path | Delay, median | Offset, median (bias) | Offset error, p95 | After the clock filter, p95 |
+|---|---:|---:|---:|---:|
+| NTP over UDP | 0.10–0.11 ms | −0.01 ms | 0.07–0.13 ms | 0.08–0.14 ms |
+| NTS over UDP | 0.12 ms | −0.02 ms | 0.08 ms | 0.08–0.10 ms |
+| NTP over SSH, dedicated | 0.36–0.40 ms | +0.08 ms | 0.30–0.43 ms | 0.09–0.12 ms |
+| NTP over SSH, shared with load | 0.40–0.72 ms | −0.01 ms | 0.79–2.5 ms | 0.08–0.12 ms |
+
+The clock filter takes every path back to about a tenth of a millisecond. SSH costs a delay
+three to four times that of UDP, a spread under load ten times as wide, and a bias of +0.08 ms on
+a connection of its own: T1 is read right before the request is written to the channel, as
+section 10.6 has it for NTPv4, and the write to SSH is charged to the way there. What loopback
+cannot show is what section 10.6 fears most: a lost segment's retransmission timeout, a window
+to wait for, a slow link.
+
+The measurement found a bias of UDP first, +0.10 to +0.12 ms on NTP and NTS alike, which no
+filter could remove. Norn's client asks from a socket of its own for every query (RFC 9109), and
+the first datagram of a socket costs 150 µs and more on Windows, against some 20 µs for the next;
+read before the send, T1 charged it to the way there. Norn now reads T1 after the send, as its
+NTPv5 client did already, and the request still carries the reading from before it, which the
+server echoes. On loopback the server can then have answered before the client reads T1, and a
+delay comes out a few tens of microseconds below zero, which RFC 5905 § 8 meets with max(δ, ρ).
+
 ### Transport and PKI
 
 | RFC | Focus | |
@@ -639,6 +670,7 @@ dotnet run --project libs/Norn/NornCLI -- serve --port 12123 --ke-port 14460 --l
 | `Loopback` | Drives a real in-process Norn server over loopback |
 | `Slow` | Runs longer than about five seconds |
 | `KnownIssue` | Pins an open defect — none at present, see [Results](#results) |
+| `Measurement` | Reports numbers rather than testing a rule; `[Explicit]`, so it runs only when named: `--filter TestCategory=Measurement` |
 
 Tests whose prerequisites are missing call `Assert.Ignore` with the command needed to
 satisfy them, rather than failing.
