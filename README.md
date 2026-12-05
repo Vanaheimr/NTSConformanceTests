@@ -300,12 +300,13 @@ of the Release testhost allows; natively, as in the nightly's Debian container, 
 
 How much accuracy NTP over SSH costs against UDP (section 10.6) is measured, not tested:
 `NtpOverSshAccuracyMeasurement`, category `Measurement`, asks one Norn server from Norn's client
-over seven paths on loopback, where both read one clock and the true offset is zero: NTP and NTS
-over UDP, NTP over SSH on a connection of its own and on a connection whose second channel
-carries 4 KB messages all the time, and NTPv5 over UDP and the same two ways over SSH. It reports
-delay and offset, raw and after the clock filter of RFC 5905 section 10 that section 10.6
-requires, and how often T1 came after the server's T2 — with one clock on both ends, a T1 read
-after the request had arrived. On a Windows 11 machine with 16 logical processors on 2026-12-05,
+over thirteen paths on loopback, where both read one clock and the true offset is zero: NTP and
+NTS over UDP, NTP over SSH on a connection of its own and on a connection whose second channel
+carries 4 KB messages all the time, NTPv5 over UDP and the same two ways over SSH, and the
+interleaved mode of NTPv4 and NTPv5 over the same three ways each. It reports delay and offset,
+raw and after the clock filter of RFC 5905 section 10 that section 10.6 requires, and how often
+T1 came after the server's T2 and T3 after the client's T4 — with one clock on both ends, a T1
+read after the request had arrived, or a T3 after the response had. On a Windows 11 machine with 16 logical processors on 2026-12-05,
 three runs of 400 samples per path, on a machine busy with other builds, so p99 and the maximum
 are its stalls more than the paths':
 
@@ -355,6 +356,32 @@ the time of a path, against 75,000 to 165,000 on Windows: SSH itself is slower t
 responses wait behind the load, once long enough for the clock filter to keep a sample 6.3 ms
 off. That is the case section 10.6 meets with a connection of its own for NTP. The reports of
 all these runs are in [measurements/ntp-over-ssh-accuracy](measurements/ntp-over-ssh-accuracy).
+
+The interleaved mode (RFC 9769, section 8 of draft-ietf-ntp-ntpv5-10) has the server send, in
+each response, the T3 of the one before, read once that one had gone. Norn's server read it once
+the send or the write had returned, and on loopback that was worse than the basic mode on every
+path, UDP included: T3 came after the client's T4 in 1 to 34 of 400 samples on Windows and in up
+to 16 on Linux, and the clock filter kept such samples in up to 109 of 393 windows - the same
+trap as a late T1, on the server's side. Section 10.6 has the server read T3 right before it
+writes the response, so Norn now does so in a channel, and on UDP takes the reading before the
+send plus at most twice the shortest send, as its client does for T1. Four runs before and three
+after, on Windows:
+
+| Path | Before: T3 after T4 (filter picks) | Before: bias | After: T3 after T4 | After: bias | After: filter p95 |
+|---|---:|---:|---:|---:|---:|
+| NTP interleaved over UDP | 4–6 (7–24) | +0.03 to +0.08 ms | 0 | +0.04 to +0.05 ms | 0.04–0.05 ms |
+| NTP interleaved over SSH, dedicated | 1–9 (0–34) | +0.08 to +0.10 ms | 0 | +0.08 to +0.09 ms | 0.09 ms |
+| NTP interleaved over SSH, shared with load | 10–34 (17–109) | +0.03 to +0.05 ms | 0 | −0.03 to −0.01 ms | 0.05–0.22 ms |
+| NTPv5 interleaved over UDP | 2–10 (2–32) | +0.03 to +0.08 ms | 0 | +0.04 to +0.06 ms | 0.04–0.06 ms |
+| NTPv5 interleaved over SSH, dedicated | 2–9 (8–40) | +0.08 to +0.09 ms | 0 | +0.08 ms | 0.08–0.09 ms |
+| NTPv5 interleaved over SSH, shared with load | 8–18 (26–56) | +0.03 to +0.04 ms | 0 | −0.02 to −0.01 ms | 0.08–0.38 ms |
+
+On Linux T3 came after T4 in 9 to 16 samples under load before, and in none after. Over SSH the
+interleaved mode is now as good as the basic mode and no better; on UDP it keeps a bias of +0.03 to
++0.06 ms, against 0.00 to +0.03 ms of the basic mode, which is the send of the server's response
+counted to the way there. On loopback the interleaved mode has nothing to gain: what it is for, a
+transmit timestamp taken after a send that a slow interface or a timestamping NIC delays, does
+not happen here.
 
 The measurement found a bias of UDP first, +0.10 to +0.12 ms on NTP and NTS alike, which no
 filter could remove. Norn's client asks from a socket of its own for every query (RFC 9109), and

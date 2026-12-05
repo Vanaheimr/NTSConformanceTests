@@ -21,7 +21,7 @@ namespace NTSConformance.Client.Tests;
 /// <para>
 /// One Norn server and Norn's client on the loopback interface, so that both read the same
 /// clock: the true offset is zero, and every offset the client measures is the error of its
-/// path. Seven paths, each asked the same number of times at the same pace:
+/// path. Thirteen paths, each asked the same number of times at the same pace:
 /// </para>
 /// <list type="bullet">
 ///   <item>NTP over UDP, without protection;</item>
@@ -32,7 +32,12 @@ namespace NTSConformance.Client.Tests;
 ///         reads, eight in flight, each answered as long as it is - the long message in another
 ///         channel ahead of the response of section 10.6;</item>
 ///   <item>NTPv5 over UDP, and the same two ways over SSH - NTPv5 does not carry T1 in the
-///         request, so nothing but section 10.6 says when its client reads it.</item>
+///         request, so nothing but section 10.6 says when its client reads it;</item>
+///   <item>the interleaved mode of RFC 9769 and of NTPv5 over the same three ways each, which
+///         section 10.6 has "as on UDP": a server in it sends the transmit timestamp of its
+///         previous response, read once that one was written, and a write over SSH returns when
+///         SSH and the other channels let it. Only the interleaved measurements count, not the
+///         responses in the basic mode that start the association.</item>
 /// </list>
 ///
 /// <para>
@@ -40,8 +45,9 @@ namespace NTSConformance.Client.Tests;
 /// after the clock filter of RFC 5905 section 10 that section 10.6 requires of a client of NTP
 /// over SSH: of every eight samples in a row, the offset of the one with the shortest delay. It
 /// counts the samples whose T1 came after the server's T2, which on one clock means a T1 read
-/// after the request had arrived, and how many of them the clock filter kept: a late T1 makes
-/// the delay short, so the filter prefers just those.
+/// after the request had arrived, and those whose T3 came after the client's T4, a T3 read
+/// after the response had arrived; and how many of each the clock filter kept: a late T1 or T3
+/// makes the delay short, so the filter prefers just those.
 /// </para>
 ///
 /// <para>
@@ -77,31 +83,53 @@ public class NtpOverSshAccuracyMeasurement
     /// <param name="LateMs">T1 less the server's T2. Both read one clock here, so a T1 after
     /// T2 - a positive value - was read after the request had arrived: late, by a stall of the
     /// client once its request had left, which also shortens the delay.</param>
-    private sealed record Sample(Double DelayMs, Double OffsetMs, Double LateMs);
+    /// <param name="T3LateMs">The server's T3 less the client's T4: positive for a T3 read after
+    /// the response had arrived, as a server in the interleaved mode can, which reads it once
+    /// the write has returned. It shortens the delay too.</param>
+    private sealed record Sample(Double DelayMs, Double OffsetMs, Double LateMs, Double T3LateMs);
 
     private const Double MsPerNTPUnit = 1000.0 / 4294967296.0;
 
-    private static Sample? From(NTSQueryResult result)
+    private static Double Ms(UInt64 a, UInt64 b)
+        => ((Int64) (a - b)) * MsPerNTPUnit;
+
+    /// <param name="Interleaved">Whether the path is one in the interleaved mode: then only an
+    /// interleaved measurement is a sample, and a response in the basic mode none.</param>
+    private static Sample? From(NTSQueryResult result, Boolean Interleaved = false)
     {
 
-        if (!result.Success ||
-            result.Response?.RoundTripDelay is not TimeSpan delay ||
-            result.Response.ClockOffset     is not TimeSpan offset)
+        if (!result.Success || result.Response is not { } response)
             return null;
 
-        var t1 = result.Response.RequestTransmitTimestamp ?? result.Response.OriginateTimestamp;
+        if (Interleaved)
+            return result.InterleavedMeasurement is { } measurement
+                       ? new Sample(measurement.RoundtripDelay.TotalMilliseconds,
+                                    measurement.ClockOffset.TotalMilliseconds,
+                                    Ms(measurement.T1, measurement.T2),
+                                    Ms(measurement.T3, measurement.T4))
+                       : null;
+
+        if (response.RoundTripDelay       is not TimeSpan delay  ||
+            response.ClockOffset          is not TimeSpan offset ||
+            response.TransmitTimestamp    is not UInt64   t3     ||
+            response.DestinationTimestamp is not UInt64   t4)
+            return null;
+
+        var t1 = response.RequestTransmitTimestamp ?? response.OriginateTimestamp;
 
         return new Sample(delay.TotalMilliseconds,
                           offset.TotalMilliseconds,
-                          ((Int64) (t1 - result.Response.ReceiveTimestamp)) * MsPerNTPUnit);
+                          Ms(t1, response.ReceiveTimestamp),
+                          Ms(t3, t4));
 
     }
 
-    private static Sample? From(NTPv5QueryResult result)
-        => result.Success && result.Measurement is { } measurement
+    private static Sample? From(NTPv5QueryResult result, Boolean Interleaved = false)
+        => result.Success && result.Measurement is { } measurement && measurement.Interleaved == Interleaved
                ? new Sample(measurement.Delay.TotalMilliseconds,
                             measurement.Offset.TotalMilliseconds,
-                            (measurement.T1 - measurement.T2).TotalMilliseconds)
+                            (measurement.T1 - measurement.T2).TotalMilliseconds,
+                            (measurement.T3 - measurement.T4).TotalMilliseconds)
                : null;
 
     private sealed record PathResult(String Path, IReadOnlyList<Sample> Samples, Int32 Failures, Int64 LoadMessages = 0);
@@ -201,7 +229,9 @@ public class NtpOverSshAccuracyMeasurement
         foreach (var result in results)
             report.AppendLine($"- {result.Path}: {result.Samples.Count} samples, {result.Failures} failed queries; " +
                               $"T1 after the server's T2 in {result.Samples.Count(sample => sample.LateMs > 0)}, " +
-                              $"of them {Filtered(result.Samples).Count(sample => sample.LateMs > 0)} of the clock filter's {Filtered(result.Samples).Count} picks" +
+                              $"of them {Filtered(result.Samples).Count(sample => sample.LateMs > 0)} of the clock filter's {Filtered(result.Samples).Count} picks; " +
+                              $"T3 after the client's T4 in {result.Samples.Count(sample => sample.T3LateMs > 0)}, " +
+                              $"of them {Filtered(result.Samples).Count(sample => sample.T3LateMs > 0)} picks" +
                               (result.LoadMessages > 0 ? $"; {result.LoadMessages} messages of {LoadLength} octets answered in the other channel meanwhile" : ""));
 
         return report.ToString();
@@ -381,6 +411,47 @@ public class NtpOverSshAccuracyMeasurement
         await using (var load       = await Load.StartAsync(connection))
         {
             results.Add(await Measure("NTPv5 over SSH, shared with load", async () => From(await client.QueryNTPv5OverSSH(channel)), () => load.Answered));
+        }
+
+        // ──── The interleaved mode, NTPv4 and NTPv5, over the same three ways: a client of its own for each ────
+        {
+            var interleaved = fixture.CreateClient(TimeSpan.FromSeconds(5), interleavedMode: true);
+            results.Add(await Measure("NTP interleaved over UDP", async () => From(await interleaved.QueryTime(), Interleaved: true)));
+        }
+
+        await using (var connection = await fixture.ConnectSshAsync(ClientKey))
+        await using (var channel    = await NTPOverSSHChannel.OpenAsync(connection))
+        {
+            var interleaved = fixture.CreateClient(TimeSpan.FromSeconds(5), interleavedMode: true);
+            results.Add(await Measure("NTP interleaved over SSH, dedicated", async () => From(await interleaved.QueryTimeOverSSH(channel), Interleaved: true)));
+        }
+
+        await using (var connection = await fixture.ConnectSshAsync(ClientKey))
+        await using (var channel    = await NTPOverSSHChannel.OpenAsync(connection))
+        await using (var load       = await Load.StartAsync(connection))
+        {
+            var interleaved = fixture.CreateClient(TimeSpan.FromSeconds(5), interleavedMode: true);
+            results.Add(await Measure("NTP interleaved over SSH, shared with load", async () => From(await interleaved.QueryTimeOverSSH(channel), Interleaved: true), () => load.Answered));
+        }
+
+        {
+            var interleaved = fixture.CreateClient(TimeSpan.FromSeconds(5), ntpv5Interleaved: new NTPv5InterleavedAssociation());
+            results.Add(await Measure("NTPv5 interleaved over UDP", async () => From(await interleaved.QueryNTPv5(), Interleaved: true)));
+        }
+
+        await using (var connection = await fixture.ConnectSshAsync(ClientKey))
+        await using (var channel    = await NTPOverSSHChannel.OpenAsync(connection))
+        {
+            var interleaved = fixture.CreateClient(TimeSpan.FromSeconds(5), ntpv5Interleaved: new NTPv5InterleavedAssociation());
+            results.Add(await Measure("NTPv5 interleaved over SSH, dedicated", async () => From(await interleaved.QueryNTPv5OverSSH(channel), Interleaved: true)));
+        }
+
+        await using (var connection = await fixture.ConnectSshAsync(ClientKey))
+        await using (var channel    = await NTPOverSSHChannel.OpenAsync(connection))
+        await using (var load       = await Load.StartAsync(connection))
+        {
+            var interleaved = fixture.CreateClient(TimeSpan.FromSeconds(5), ntpv5Interleaved: new NTPv5InterleavedAssociation());
+            results.Add(await Measure("NTPv5 interleaved over SSH, shared with load", async () => From(await interleaved.QueryNTPv5OverSSH(channel), Interleaved: true), () => load.Answered));
         }
 
         var report = Report(results);

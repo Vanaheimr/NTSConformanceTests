@@ -241,7 +241,8 @@ public sealed class NornServerFixture : IAsyncDisposable
                                   IEnumerable<AEADAlgorithms>? aeadAlgorithms = null,
                                   Boolean        compliantExporterContext = true,
                                   NTSCookiePoolPolicy? cookiePoolPolicy = null,
-                                  NTPv5Support   ntpv5            = NTPv5Support.Disabled)
+                                  NTPv5Support   ntpv5            = NTPv5Support.Disabled,
+                                  NTPv5InterleavedAssociation? ntpv5Interleaved = null)
 
         => new (DomainName.Localhost,
                 NTSKE_Port:                  NTSKEPort,
@@ -255,7 +256,8 @@ public sealed class NornServerFixture : IAsyncDisposable
                 OfferedAEADAlgorithms:       aeadAlgorithms,
                 CompliantAES128GCMSIVExporterContext: compliantExporterContext,
                 TimeProvider:                timeProvider) {
-               NTPv5 = ntpv5
+               NTPv5            = ntpv5,
+               NTPv5Interleaved = ntpv5Interleaved
            };
 
 
