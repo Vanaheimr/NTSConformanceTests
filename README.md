@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 4 December 2026, on .NET 11: **1770 tests green** in the hermetic gate (Norn's
-own 541 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
+Verified state on 5 December 2026, on .NET 11: **1776 tests green** in the hermetic gate (Norn's
+own 543 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
 second of two signed responses, was fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915));
 an earlier one, AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
@@ -339,7 +339,7 @@ delay comes out a few tens of microseconds below zero, which RFC 5905 § 8 meets
 | 9109 | Source port randomization: queries leave from an ephemeral port, never 123, and not the same one twice | ✅ |
 | 9525 §6.3 | Certificate identity: which host names a certificate speaks for — a wildcard covers exactly one label, never the apex and never two; partial and misplaced wildcards are ignored rather than guessed at; the Common Name is not a fallback | ✅ |
 | 6125 | Certificate identity: the configured certificate is presented, and accepted by a third-party client | 🟡 |
-| systemd | Sockets handed over, as a `.socket` unit passes them on (`sd_listen_fds(3)`), Norn's `InheritedNTPSockets` and `InheritedNTSKESockets`: plain NTPv4 and NTPv5, NTS-KE and NTS for NTPv4 and NTPv5 answered on them, also on sockets made from a bare handle as a service makes them from its descriptors; several sockets each answered, one of both families on `[::]` from 127.0.0.1 and ::1; no port of its own bound; a shutdown leaves them open, and a request and a key exchange that arrive before the next server starts are answered by it; the next server takes the cookies of the one before with the same master keys file and refuses them without one; a TCP socket for NTP and a UDP socket for NTS-KE refused. Hermetic, on loopback: no real socket unit under systemd is run here | ✅ |
+| systemd | Sockets handed over, as a `.socket` unit passes them on (`sd_listen_fds(3)`), Norn's `InheritedNTPSockets` and `InheritedNTSKESockets`: plain NTPv4 and NTPv5, NTS-KE and NTS for NTPv4 and NTPv5 answered on them, also on sockets made from a bare handle as a service makes them from its descriptors; several sockets each answered, one of both families on `[::]` from 127.0.0.1 and ::1; no port of its own bound; without a URL to advertise, the port of the UDP socket handed named in the key exchange, in an NTPv4 Port Negotiation record and without a host, and a client told no port queries it there - RFC 8915 §4.1.8 has a client told nothing ask 123 - while a URL to advertise is named instead, and a port of its own is not named without one, as it may sit behind a port forwarded to it; a shutdown leaves them open, and a request and a key exchange that arrive before the next server starts are answered by it; the next server takes the cookies of the one before with the same master keys file and refuses them without one; a TCP socket for NTP and a UDP socket for NTS-KE refused. Hermetic, on loopback: no real socket unit under systemd is run here | ✅ |
 
 ### NTPv5 — draft-ietf-ntp-ntpv5-10
 

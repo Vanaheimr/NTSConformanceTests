@@ -12,6 +12,7 @@ using org.GraphDefined.Vanaheimr.Norn.NTS;
 using NTSConformance.Core;
 using NTSConformance.Core.RawNtp;
 using NTSConformance.Core.RawNtpV5;
+using NTSConformance.Core.RawNtsKe;
 
 namespace NTSConformance.Server.Tests;
 
@@ -27,6 +28,8 @@ namespace NTSConformance.Server.Tests;
 ///   <item>NTP of every kind and NTS-KE are answered on the sockets handed, also on a socket
 ///         made from a bare handle, as a service makes one from its descriptor;</item>
 ///   <item>the server binds no port of its own for what it was handed sockets for;</item>
+///   <item>the key exchange names the port of the UDP socket handed, where no URL says
+///         otherwise - a client told no port asks 123 (RFC 8915 § 4.1.8);</item>
 ///   <item>a shutdown leaves the sockets open, so the next server answers on them - and what
 ///         arrived in between, a request or a connection, waits in the socket for it;</item>
 ///   <item>the next server takes the cookies of the one before, where both keep their master
@@ -206,6 +209,155 @@ public class InheritedSocketsTests
         Assert.Multiple(() => {
             Assert.DoesNotThrow(() => ownUDP.Bind(new IPEndPoint(IPAddress.Any, ntpPort.  ToUInt16())), $"UDP port {ntpPort} is taken: the server bound its own NTP port");
             Assert.DoesNotThrow(() => ownTCP.Bind(new IPEndPoint(IPAddress.Any, ntsKEPort.ToUInt16())), $"TCP port {ntsKEPort} is taken: the server bound its own NTS-KE port");
+        });
+
+    }
+
+    #endregion
+
+    #region The port named in the key exchange
+
+    /// <summary>
+    /// RFC 8915 § 4.1.8: "If no record of this type is sent, the client SHALL assume a default
+    /// of 123." A server handed a UDP socket on another port, and told no URL to advertise,
+    /// names the port of that socket in an NTPv4 Port Negotiation record - and no host, for it
+    /// knows none to name: the client asks the address it did the key exchange with. The
+    /// server reports the ports of the sockets as its own.
+    /// </summary>
+    [Test]
+    public async Task ThePortOfTheSocketHanded_IsNamed_WithoutAHost()
+    {
+
+        using var udp  = BoundUDP(IPAddress.Loopback);
+        using var tcp  = ListeningTCP(IPAddress.Loopback);
+
+        await using var server = new NTSServer(MasterKeysFilePath:     null,
+                                               InheritedNTPSockets:    [ udp ],
+                                               InheritedNTSKESockets:  [ tcp ]);
+
+        await server.Start();
+
+        var exchange = await RawNtsKeClient.ExchangeAsync("127.0.0.1", PortOf(tcp), RawNtsKeCodec.ClientRequest(), TimeSpan.FromSeconds(10));
+
+        Assert.That(exchange.HandshakeSucceeded, Is.True, exchange.ToString());
+
+        var ports = exchange.RecordsOfType(RawNtsKeRecordTypes.Ntpv4PortNegotiation).ToArray();
+
+        Assert.Multiple(() => {
+            Assert.That(ports,                                                                Has.Length.EqualTo(1), $"one NTPv4 Port Negotiation record\n{exchange}");
+            Assert.That(ports.Length == 1 ? (UInt16) ((ports[0].Body[0] << 8) | ports[0].Body[1]) : 0,
+                                                                                              Is.EqualTo(PortOf(udp).ToUInt16()), "the port named is that of the UDP socket handed");
+            Assert.That(exchange.RecordsOfType(RawNtsKeRecordTypes.Ntpv4ServerNegotiation),   Is.Empty, $"and no host\n{exchange}");
+            Assert.That(server.UDPPort,                                                       Is.EqualTo(PortOf(udp)), "the UDP port the server reports");
+            Assert.That(server.TCPPort,                                                       Is.EqualTo(PortOf(tcp)), "the TCP port the server reports");
+        });
+
+    }
+
+
+    /// <summary>
+    /// What the record is for: a client told the address of the key exchange alone, and no NTP
+    /// port of its own, queries the port named - the socket handed - and is answered.
+    /// </summary>
+    [Test]
+    public async Task AClientToldNoPort_QueriesTheSocketHanded()
+    {
+
+        using var udp  = BoundUDP(IPAddress.Loopback);
+        using var tcp  = ListeningTCP(IPAddress.Loopback);
+
+        await using var server = new NTSServer(MasterKeysFilePath:     null,
+                                               InheritedNTPSockets:    [ udp ],
+                                               InheritedNTSKESockets:  [ tcp ]);
+
+        await server.Start();
+
+        // No NTP_Port: told nothing, it would ask 123.
+        await using var client = new NTSClient(DomainName.Localhost,
+                                               NTSKE_Port:                  PortOf(tcp),
+                                               IPVersionPreference:         IPVersionPreference.IPv4Only,
+                                               Timeout:                     TimeSpan.FromSeconds(10),
+                                               RemoteCertificateValidator:  (sender, certificate, chain, tlsClient, policyErrors)
+                                                                                => TLSValidationResult.Success());
+
+        using var exchange = await client.GetNTSKERecords(RequestNTSPublicKeys: false);
+
+        Assert.That(exchange.Success, Is.True, $"the key exchange: {exchange.ErrorMessage}");
+
+        var query = await client.QueryTime(NTSKEResponse: exchange.Response!, Timeout: TimeSpan.FromSeconds(10));
+
+        Assert.That(query.Success, Is.True, $"the NTS query to the port named: {query.ErrorMessage}");
+
+    }
+
+
+    /// <summary>
+    /// A URL to advertise is what is named, also with sockets handed: the port clients reach
+    /// may be another than that of the socket, where one is forwarded to it.
+    /// </summary>
+    [Test]
+    public async Task AURLToAdvertise_IsNamedInstead()
+    {
+
+        using var udp  = BoundUDP(IPAddress.Loopback);
+        using var tcp  = ListeningTCP(IPAddress.Loopback);
+
+        await using var server = new NTSServer(ExternalURLs:           [ URL.Parse("udp://ntp.example.org:4123") ],
+                                               MasterKeysFilePath:     null,
+                                               InheritedNTPSockets:    [ udp ],
+                                               InheritedNTSKESockets:  [ tcp ]);
+
+        await server.Start();
+
+        var exchange = await RawNtsKeClient.ExchangeAsync("127.0.0.1", PortOf(tcp), RawNtsKeCodec.ClientRequest(), TimeSpan.FromSeconds(10));
+
+        Assert.That(exchange.HandshakeSucceeded, Is.True, exchange.ToString());
+
+        var ports = exchange.RecordsOfType(RawNtsKeRecordTypes.Ntpv4PortNegotiation).ToArray();
+        var hosts = exchange.RecordsOfType(RawNtsKeRecordTypes.Ntpv4ServerNegotiation).ToArray();
+
+        Assert.Multiple(() => {
+            Assert.That(ports, Has.Length.EqualTo(1), $"one NTPv4 Port Negotiation record\n{exchange}");
+            Assert.That(ports.Length == 1 ? (UInt16) ((ports[0].Body[0] << 8) | ports[0].Body[1]) : 0, Is.EqualTo(4123), "the port of the URL");
+            Assert.That(hosts, Has.Length.EqualTo(1), $"one NTPv4 Server Negotiation record\n{exchange}");
+            Assert.That(hosts.Length == 1 ? System.Text.Encoding.ASCII.GetString(hosts[0].Body) : null, Is.EqualTo("ntp.example.org"), "the host of the URL");
+        });
+
+    }
+
+
+    /// <summary>
+    /// A server that binds its own port names none without a URL, as before: what is bound may
+    /// sit behind a port forwarded to it - 123 outside, another inside a container - and the
+    /// default of 123 is then the right answer. Only a socket handed is named.
+    /// </summary>
+    [Test]
+    public async Task APortOfItsOwn_IsNotNamed_WithoutAURL()
+    {
+
+        IPPort ntpPort;
+        IPPort ntsKEPort;
+
+        using (var reservedUDP = FreePort.ReserveUdp())
+        using (var reservedTCP = FreePort.ReserveTcp())
+        {
+            ntpPort    = reservedUDP.Port;
+            ntsKEPort  = reservedTCP.Port;
+        }
+
+        await using var server = new NTSServer(NTSKEPort:           ntsKEPort,
+                                               NTSPort:             ntpPort,
+                                               MasterKeysFilePath:  null);
+
+        await server.Start();
+
+        var exchange = await RawNtsKeClient.ExchangeAsync("127.0.0.1", ntsKEPort, RawNtsKeCodec.ClientRequest(), TimeSpan.FromSeconds(10));
+
+        Assert.That(exchange.HandshakeSucceeded, Is.True, exchange.ToString());
+
+        Assert.Multiple(() => {
+            Assert.That(exchange.RecordsOfType(RawNtsKeRecordTypes.Ntpv4PortNegotiation),   Is.Empty, $"no port named\n{exchange}");
+            Assert.That(exchange.RecordsOfType(RawNtsKeRecordTypes.Ntpv4ServerNegotiation), Is.Empty, $"no host named\n{exchange}");
         });
 
     }
