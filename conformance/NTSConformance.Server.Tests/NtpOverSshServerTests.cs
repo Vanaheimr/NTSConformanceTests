@@ -748,9 +748,7 @@ public class NtpOverSshServerTests
     /// An SSH server of the test's own, serving the subsystem with Norn's handlers as a shared
     /// listener of a charging infrastructure node would, holds back the handler of the second
     /// channel until the third has been ended - the order load had made. A Norn server of its
-    /// own as well: Hermod numbers the connections of each SSH server from one, and Norn counts
-    /// the channels by that number, so a connection of this listener would share its count
-    /// with the one of the same number at the fixture's server.
+    /// own as well, so that the handler held back holds up no other test.
     /// </remarks>
     [Test]
     public async Task AThirdChannel_IsTheOneEnded_WhenItsHandlerRunsBeforeTheSecondOnes()
@@ -758,65 +756,28 @@ public class NtpOverSshServerTests
 
         await using var norn        = await NornServerFixture.StartAsync();
 
-        var hostKey                 = SshHostKey.GenerateEd25519();
         var asked                   = 0;
         var secondMayRun            = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        SshServer? listener         = null;
-        IPPort     port             = default;
+        await using var listener    = await SharedListener.StartAsync((session, name, cancellationToken) => {
 
-        for (var attempt = 1; listener is null; attempt++)
-        {
+                                          if (name != RawNtpOverSsh.SubsystemName)
+                                              return ValueTask.FromResult<SshSubsystemHandler?>(null);
 
-            using (var reservation = FreePort.ReserveTcp())
-                port = reservation.Port;
+                                          var handler = norn.Server.NTPOverSSHHandlerFor(session, cancellationToken);
 
-            var server = new SshServer(
-                             new SshServerOptions {
-                                 HostKeys       = [ hostKey ],
-                                 Authenticator  = SshUserAuthenticator.ForAuthorizedKeys(ClientKey.PublicKeyBlob),
-                                 Subsystems     = (session, name, cancellationToken) => {
+                                          return ValueTask.FromResult<SshSubsystemHandler?>(
+                                                     Interlocked.Increment(ref asked) == 2
+                                                         ? async (context, token) => {
+                                                               await secondMayRun.Task.WaitAsync(token);
+                                                               await handler(context, token);
+                                                           }
+                                                         : handler
+                                                 );
 
-                                                      if (name != RawNtpOverSsh.SubsystemName)
-                                                          return ValueTask.FromResult<SshSubsystemHandler?>(null);
+                                      });
 
-                                                      var handler = norn.Server.NTPOverSSHHandlerFor(session, cancellationToken);
-
-                                                      return ValueTask.FromResult<SshSubsystemHandler?>(
-                                                                 Interlocked.Increment(ref asked) == 2
-                                                                     ? async (context, token) => {
-                                                                           await secondMayRun.Task.WaitAsync(token);
-                                                                           await handler(context, token);
-                                                                       }
-                                                                     : handler
-                                                             );
-
-                                                  }
-                             }
-                         );
-
-            try
-            {
-                await server.StartAsync(new IPSocket(IPv4Address.Localhost, port));
-                listener = server;
-            }
-            catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode == System.Net.Sockets.SocketError.AddressAlreadyInUse && attempt < 5)
-            {
-                await server.DisposeAsync();
-                await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt));
-            }
-
-        }
-
-        await using var _           = listener;
-
-        await using var connection  = await SSHClient.Connect("127.0.0.1",
-                                                              port,
-                                                              new SSHClientOptions {
-                                                                  Username       = User_Id.Parse("ntp"),
-                                                                  Credentials    = [ ClientKey ],
-                                                                  VerifyHostKey  = blob => blob.AsSpan().SequenceEqual(hostKey.PublicKeyBlob)
-                                                              });
+        await using var connection  = await listener.ConnectAsync();
 
         await using var first       = await RawNtpOverSsh.OpenAsync(connection);
         await using var second      = await RawNtpOverSsh.OpenAsync(connection);
@@ -836,6 +797,121 @@ public class NtpOverSshServerTests
             await channel.SendAsync(RawNtpWriter.Write(request));
             AssertAnswers(ParseV4(await channel.ReceiveAsync(), name), request, name);
         }
+
+    }
+
+
+    /// <summary>
+    /// § 10.8, the channels of each connection counted on their own, also where the handlers of
+    /// one Norn server serve two SSH listeners: its own, and the shared one of a charging
+    /// infrastructure node that offers NTP next to OCPP. Hermod numbers the connections of each
+    /// SSH server from one, so the first connection to either is number 1. Counted by that
+    /// number alone, the two channels of the one used up the places of the other, and its first
+    /// channel was ended.
+    /// </summary>
+    [Test]
+    public async Task TheChannelsOfTwoListeners_AreCountedApart()
+    {
+
+        await using var norn      = await NornServerFixture.StartAsync(sshClientKey:  ClientKey,
+                                                                       ntpOverSsh:    true);
+
+        await using var shared    = await SharedListener.StartAsync((session, name, cancellationToken) => ValueTask.FromResult<SshSubsystemHandler?>(
+                                                                        name == RawNtpOverSsh.SubsystemName
+                                                                            ? norn.Server.NTPOverSSHHandlerFor(session, cancellationToken)
+                                                                            : null
+                                                                    ));
+
+        await using var atNorn    = await norn.ConnectSshAsync(ClientKey);
+        await using var atShared  = await shared.ConnectAsync();
+
+        await using var first     = await RawNtpOverSsh.OpenAsync(atNorn);
+        await using var second    = await RawNtpOverSsh.OpenAsync(atNorn);
+        await using var third     = await RawNtpOverSsh.OpenAsync(atShared);
+
+        foreach (var (channel, name) in new[] { (first,  "the first channel at Norn's own listener"),
+                                                (second, "the second channel at Norn's own listener"),
+                                                (third,  "the first channel at the shared listener") })
+        {
+
+            Assert.That(channel, Is.Not.Null, name);
+
+            var request = RawNtpPacket.ClientRequest();
+
+            try
+            {
+                await channel!.SendAsync(RawNtpWriter.Write(request));
+            }
+            catch (SshChannelClosedException)
+            {
+                Assert.Fail($"{name}: ended by the server before its first request, exit-status {(await channel!.ExitStatusAsync(TimeSpan.Zero))?.ToString() ?? "none"}");
+            }
+
+            var answer  = await channel.ReceiveAsync();
+
+            Assert.That(answer, Is.Not.Null, $"{name}: no answer, exit-status {(await channel.ExitStatusAsync(TimeSpan.Zero))?.ToString() ?? "none"}");
+            AssertAnswers(ParseV4(answer, name), request, name);
+
+        }
+
+    }
+
+
+    /// <summary>
+    /// An SSH server of the test's own that serves subsystems as the given factory says, as the
+    /// shared listener of a charging infrastructure node serves NTP next to OCPP.
+    /// </summary>
+    private sealed class SharedListener(SshServer Server, IPPort Port, ISshHostKey HostKey) : IAsyncDisposable
+    {
+
+        public static async Task<SharedListener> StartAsync(SshSubsystemFactory Subsystems)
+        {
+
+            var hostKey = SshHostKey.GenerateEd25519();
+
+            for (var attempt = 1; ; attempt++)
+            {
+
+                IPPort port;
+
+                using (var reservation = FreePort.ReserveTcp())
+                    port = reservation.Port;
+
+                var server = new SshServer(
+                                 new SshServerOptions {
+                                     HostKeys       = [ hostKey ],
+                                     Authenticator  = SshUserAuthenticator.ForAuthorizedKeys(ClientKey.PublicKeyBlob),
+                                     Subsystems     = Subsystems
+                                 }
+                             );
+
+                try
+                {
+                    await server.StartAsync(new IPSocket(IPv4Address.Localhost, port));
+                    return new SharedListener(server, port, hostKey);
+                }
+                catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode == System.Net.Sockets.SocketError.AddressAlreadyInUse && attempt < 5)
+                {
+                    await server.DisposeAsync();
+                    await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt));
+                }
+
+            }
+
+        }
+
+        public ValueTask<SSHClient> ConnectAsync()
+
+            => SSHClient.Connect("127.0.0.1",
+                                 Port,
+                                 new SSHClientOptions {
+                                     Username       = User_Id.Parse("ntp"),
+                                     Credentials    = [ ClientKey ],
+                                     VerifyHostKey  = blob => blob.AsSpan().SequenceEqual(HostKey.PublicKeyBlob)
+                                 });
+
+        public ValueTask DisposeAsync()
+            => Server.DisposeAsync();
 
     }
 
