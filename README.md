@@ -337,6 +337,25 @@ early only makes the delay longer, where the filter discards it, so section 10.6
 version and mode read T1 right before the write. What loopback cannot show is what section 10.6
 fears most: a lost segment's retransmission timeout, a window to wait for, a slow link.
 
+On Linux - Debian 13 in WSL 2, the same machine, three runs - UDP is as good, and SSH under
+load much worse:
+
+| Path | Delay, median | Offset, median (bias) | Offset error, p95 | After the clock filter, p95 |
+|---|---:|---:|---:|---:|
+| NTP over UDP | 0.17 ms | +0.01 ms | 0.05–0.06 ms | 0.02–0.03 ms |
+| NTS over UDP | 0.19–0.20 ms | −0.01 to 0.00 ms | 0.04–0.05 ms | 0.02 ms |
+| NTP over SSH, dedicated | 0.52–0.57 ms | +0.05 to +0.08 ms | 0.12–0.15 ms | 0.10–0.11 ms |
+| NTP over SSH, shared with load | 1.2–5.3 ms | +0.02 to +0.21 ms | 7.2–14 ms | 0.10–0.16 ms |
+| NTPv5 over UDP | 0.17–0.20 ms | +0.01 to +0.02 ms | 0.05–0.08 ms | 0.02–0.03 ms |
+| NTPv5 over SSH, dedicated | 0.50–0.54 ms | +0.02 to +0.04 ms | 0.08–0.14 ms | 0.08–0.10 ms |
+| NTPv5 over SSH, shared with load | 1.2–4.8 ms | +0.03 to +0.29 ms | 6.1–13 ms | 0.18–0.48 ms |
+
+No T1 came after T2 there either. The loaded channel moved 29,000 to 39,000 messages of 4 KB in
+the time of a path, against 75,000 to 165,000 on Windows: SSH itself is slower there, and the
+responses wait behind the load, once long enough for the clock filter to keep a sample 6.3 ms
+off. That is the case section 10.6 meets with a connection of its own for NTP. The reports of
+all these runs are in [measurements/ntp-over-ssh-accuracy](measurements/ntp-over-ssh-accuracy).
+
 The measurement found a bias of UDP first, +0.10 to +0.12 ms on NTP and NTS alike, which no
 filter could remove. Norn's client asks from a socket of its own for every query (RFC 9109), and
 the first datagram of a socket costs 100 to 250 µs on Windows before it leaves, against some
