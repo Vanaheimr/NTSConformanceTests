@@ -1,0 +1,469 @@
+using System.Net;
+using System.Net.Sockets;
+
+using NUnit.Framework;
+
+using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Norn.NTPv5;
+using org.GraphDefined.Vanaheimr.Norn.NTS;
+
+using NTSConformance.Core;
+using NTSConformance.Core.RawNtp;
+using NTSConformance.Core.RawNtpV5;
+
+namespace NTSConformance.Server.Tests;
+
+/// <summary>
+/// Sockets the server is handed rather than binds itself - what systemd does for a .socket
+/// unit: it binds the ports, starts the service on the first packet or connection, and passes
+/// the sockets on as file descriptors from 3 on (sd_listen_fds(3)). Norn takes them as
+/// <c>InheritedNTPSockets</c> (UDP, for NTP) and <c>InheritedNTSKESockets</c> (listening TCP,
+/// for NTS-KE over TLS).
+///
+/// What a socket unit depends on, and so what is checked here:
+/// <list type="bullet">
+///   <item>NTP of every kind and NTS-KE are answered on the sockets handed, also on a socket
+///         made from a bare handle, as a service makes one from its descriptor;</item>
+///   <item>the server binds no port of its own for what it was handed sockets for;</item>
+///   <item>a shutdown leaves the sockets open, so the next server answers on them - and what
+///         arrived in between, a request or a connection, waits in the socket for it;</item>
+///   <item>the next server takes the cookies of the one before, where both keep their master
+///         keys in the same file - a restart is no new key exchange for the clients;</item>
+///   <item>a socket of the wrong kind is refused when the server is made.</item>
+/// </list>
+///
+/// Each test binds its sockets on loopback port 0, so no port is reserved and lost.
+/// </summary>
+[TestFixture]
+[Category(TestCategories.Loopback)]
+public class InheritedSocketsTests
+{
+
+    #region Answered on the sockets handed
+
+    /// <summary>
+    /// A service under systemd has no socket object, only a descriptor: it makes the socket
+    /// from that, <c>new Socket(new SafeSocketHandle(3, ...))</c>, and .NET asks the operating
+    /// system what kind of socket it is. A socket made that way here - from the handle of one
+    /// bound elsewhere - is answered on like one .NET made: plain NTPv4, and NTS-KE over TLS
+    /// followed by an authenticated NTPv4 query.
+    /// </summary>
+    [Test]
+    public async Task SocketsMadeFromTheirHandles_AreAnswered()
+    {
+
+        using var boundUDP  = BoundUDP(IPAddress.Loopback);
+        using var boundTCP  = ListeningTCP(IPAddress.Loopback);
+
+        // As a service makes them from LISTEN_FDS: from the handle alone, which it does not own.
+        using var udp       = new Socket(new SafeSocketHandle(boundUDP.Handle, ownsHandle: false));
+        using var tcp       = new Socket(new SafeSocketHandle(boundTCP.Handle, ownsHandle: false));
+
+        Assert.Multiple(() => {
+            Assert.That(udp.SocketType,   Is.EqualTo(SocketType.Dgram),    "the kind of the socket made from the UDP handle");
+            Assert.That(udp.ProtocolType, Is.EqualTo(ProtocolType.Udp));
+            Assert.That(tcp.SocketType,   Is.EqualTo(SocketType.Stream),   "the kind of the socket made from the TCP handle");
+            Assert.That(tcp.ProtocolType, Is.EqualTo(ProtocolType.Tcp));
+        });
+
+        await using var server = Made(udp, tcp);
+
+        await server.Start();
+
+        AssertPlainNTPv4IsAnswered(PortOf(udp));
+
+        await AssertNTSIsAnswered(PortOf(tcp), PortOf(udp));
+
+    }
+
+
+    /// <summary>
+    /// A server with NTPv5 answers it on the sockets handed as well: a plain NTPv5 request, and
+    /// NTS for NTPv5 - the key exchange agreeing to it on the TCP socket and the authenticated
+    /// query on the UDP one.
+    /// </summary>
+    [Test]
+    public async Task NTPv5_IsAnsweredOnTheSocketsHanded()
+    {
+
+        using var udp  = BoundUDP(IPAddress.Loopback);
+        using var tcp  = ListeningTCP(IPAddress.Loopback);
+
+        await using var server = Made(udp, tcp, NTPv5: NTPv5Support.Draft);
+
+        await server.Start();
+
+        var octets = RawUdpExchange.TryExchange(RawNtpV5Packet.ClientRequest().Write(), "127.0.0.1", PortOf(udp));
+
+        Assert.That(octets, Is.Not.Null, "no answer to a plain NTPv5 request");
+        Assert.That(RawNtpV5Packet.TryRead(octets, out var response, out var error), Is.True, $"the answer is no NTPv5 message: {error}");
+        Assert.Multiple(() => {
+            Assert.That(response!.Version, Is.EqualTo(5), "the version of the answer");
+            Assert.That(response.Mode,     Is.EqualTo(4), "the mode of the answer");
+        });
+
+        await using var client = Client(PortOf(tcp), PortOf(udp), NTPv5Support.Draft);
+
+        using var exchange = await client.GetNTSKERecords(RequestNTSPublicKeys: false);
+
+        Assert.That(exchange.Success,                  Is.True, $"the key exchange: {exchange.ErrorMessage}");
+        Assert.That(exchange.Response!.NextProtocol,   Is.EqualTo(NTPv5Draft.NTSNextProtocolId), "the protocol agreed");
+
+        var query = await client.QueryNTPv5(NTSKEResponse: exchange.Response, Timeout: TimeSpan.FromSeconds(10));
+
+        Assert.Multiple(() => {
+            Assert.That(query.Success,          Is.True, $"the NTPv5 query: {query.ErrorMessage}");
+            Assert.That(query.IsAuthenticated,  Is.True, "the NTPv5 query was not authenticated");
+        });
+
+    }
+
+
+    /// <summary>
+    /// A socket unit may list several addresses - ListenDatagram and ListenStream once for each -
+    /// and the service is handed a socket for each. Every one is answered: two UDP sockets on
+    /// two ports, of them one of both families on [::], as systemd binds a bare port number,
+    /// asked from 127.0.0.1 and ::1; and NTS-KE on two TCP sockets.
+    /// </summary>
+    [Test]
+    public async Task EverySocketHanded_IsAnswered()
+    {
+
+        using var udp1  = BoundUDP(IPAddress.Loopback);
+        using var udp2  = Socket.OSSupportsIPv6
+                              ? BoundDualModeUDP()
+                              : BoundUDP(IPAddress.Loopback);
+        using var tcp1  = ListeningTCP(IPAddress.Loopback);
+        using var tcp2  = ListeningTCP(IPAddress.Loopback);
+
+        await using var server = new NTSServer(
+                                     ExternalURLs:           [ URL.Parse($"udp://localhost:{PortOf(udp1)}") ],
+                                     MasterKeysFilePath:     null,
+                                     InheritedNTPSockets:    [ udp1, udp2 ],
+                                     InheritedNTSKESockets:  [ tcp1, tcp2 ]
+                                 );
+
+        await server.Start();
+
+        AssertPlainNTPv4IsAnswered(PortOf(udp1));
+        AssertPlainNTPv4IsAnswered(PortOf(udp2));
+
+        if (Socket.OSSupportsIPv6)
+            AssertPlainNTPv4IsAnswered(PortOf(udp2), "::1", AddressFamily.InterNetworkV6);
+
+        // The key exchange on either TCP socket; the cookies are for the NTP port advertised.
+        await AssertNTSIsAnswered(PortOf(tcp1), PortOf(udp1));
+        await AssertNTSIsAnswered(PortOf(tcp2), PortOf(udp1));
+
+    }
+
+    #endregion
+
+    #region Nothing of its own
+
+    /// <summary>
+    /// Handed sockets for NTP and NTS-KE, the server binds neither port of its own: the ports
+    /// it was given as well are left free - here taken by this test after the server started,
+    /// on the wildcard address, where a socket of the server's would stand in the way. Under
+    /// systemd a port of its own would be a second listener beside the unit's, or a start that
+    /// fails because the unit holds it already.
+    /// </summary>
+    [Test]
+    public async Task NoPortOfItsOwn_IsBound()
+    {
+
+        using var udp  = BoundUDP(IPAddress.Loopback);
+        using var tcp  = ListeningTCP(IPAddress.Loopback);
+
+        IPPort ntpPort;
+        IPPort ntsKEPort;
+
+        using (var reservedUDP = FreePort.ReserveUdp())
+        using (var reservedTCP = FreePort.ReserveTcp())
+        {
+            ntpPort    = reservedUDP.Port;
+            ntsKEPort  = reservedTCP.Port;
+        }
+
+        await using var server = new NTSServer(
+                                     NTSKEPort:              ntsKEPort,
+                                     NTSPort:                ntpPort,
+                                     ExternalURLs:           [ URL.Parse($"udp://localhost:{PortOf(udp)}") ],
+                                     MasterKeysFilePath:     null,
+                                     InheritedNTPSockets:    [ udp ],
+                                     InheritedNTSKESockets:  [ tcp ]
+                                 );
+
+        await server.Start();
+
+        AssertPlainNTPv4IsAnswered(PortOf(udp));
+
+        using var ownUDP = new Socket(AddressFamily.InterNetwork, SocketType.Dgram,  ProtocolType.Udp) { ExclusiveAddressUse = true };
+        using var ownTCP = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+
+        Assert.Multiple(() => {
+            Assert.DoesNotThrow(() => ownUDP.Bind(new IPEndPoint(IPAddress.Any, ntpPort.  ToUInt16())), $"UDP port {ntpPort} is taken: the server bound its own NTP port");
+            Assert.DoesNotThrow(() => ownTCP.Bind(new IPEndPoint(IPAddress.Any, ntsKEPort.ToUInt16())), $"TCP port {ntsKEPort} is taken: the server bound its own NTS-KE port");
+        });
+
+    }
+
+    #endregion
+
+    #region From one server to the next
+
+    /// <summary>
+    /// A shutdown leaves the sockets open, and what arrives before the next server is made
+    /// waits in them: a request sent while no server runs is answered by the next one, and a
+    /// key exchange connected in that time is completed by it. That is what a restart under
+    /// systemd is - the unit keeps the sockets, and nothing sent in between is refused.
+    /// </summary>
+    [Test]
+    public async Task WhatArrivesBetweenTwoServers_IsAnsweredByTheNext()
+    {
+
+        using var udp  = BoundUDP(IPAddress.Loopback);
+        using var tcp  = ListeningTCP(IPAddress.Loopback);
+
+        await using (var first = Made(udp, tcp))
+        {
+            await first.Start();
+            AssertPlainNTPv4IsAnswered(PortOf(udp));
+        }
+
+        Assert.Multiple(() => {
+            Assert.That(udp.LocalEndPoint, Is.Not.Null, "the shutdown closed the UDP socket it was handed");
+            Assert.That(tcp.LocalEndPoint, Is.Not.Null, "the shutdown closed the TCP socket it was handed");
+        });
+
+        // Sent while no server runs: the request is queued in the UDP socket, the connection in
+        // the backlog of the TCP one.
+        using var asker       = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var request           = RawNtpPacket.ClientRequest();
+
+        await asker.SendAsync(RawNtpWriter.Write(request), new IPEndPoint(IPAddress.Loopback, PortOf(udp).ToUInt16()));
+
+        await using var client = Client(PortOf(tcp), PortOf(udp));
+
+        var keyExchange       = client.GetNTSKERecords(RequestNTSPublicKeys: false);
+
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+
+        Assert.That(keyExchange.IsCompleted, Is.False, "the key exchange ended before there was a server to answer it");
+
+        await using var next  = Made(udp, tcp);
+
+        await next.Start();
+
+        UdpReceiveResult answer;
+
+        try
+        {
+            answer = await asker.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            throw new AssertionException("the request sent between the two servers was not answered by the next");
+        }
+
+        Assert.That(RawNtpReader.TryRead(answer.Buffer, out var response, out var error), Is.True, $"the answer: {error}");
+        Assert.That(response!.OriginTimestamp, Is.EqualTo(request.TransmitTimestamp), "the answer is not to the request sent in between");
+
+        using var exchange = await keyExchange.WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.That(exchange.Success, Is.True, $"the key exchange connected in between: {exchange.ErrorMessage}");
+
+        var query = await client.QueryTime(NTSKEResponse: exchange.Response!, Timeout: TimeSpan.FromSeconds(10));
+
+        Assert.That(query.Success, Is.True, $"the NTS query to the next server: {query.ErrorMessage}");
+
+    }
+
+
+    /// <summary>
+    /// The cookies the first server handed out are taken by the next where both keep their
+    /// master keys in the same file: a client that did its key exchange before a restart goes
+    /// on querying after it without another. Without the file the next server has keys of its
+    /// own, and refuses the cookies of the one before - which shows that the first half checks
+    /// the master keys, and not just that a query got through.
+    /// </summary>
+    [TestCase(true,  TestName = "TheCookiesOfTheServerBefore_AreTaken_WithTheSameMasterKeysFile")]
+    [TestCase(false, TestName = "TheCookiesOfTheServerBefore_AreRefused_WithoutAMasterKeysFile")]
+    public async Task TheCookiesOfTheServerBefore(Boolean SameMasterKeysFile)
+    {
+
+        using var udp       = BoundUDP(IPAddress.Loopback);
+        using var tcp       = ListeningTCP(IPAddress.Loopback);
+
+        var directory       = Directory.CreateTempSubdirectory("nts-inherited-");
+        var masterKeysFile  = SameMasterKeysFile
+                                  ? Path.Combine(directory.FullName, "masterKeys.json")
+                                  : null;
+
+        try
+        {
+
+            await using var client = Client(PortOf(tcp), PortOf(udp));
+
+            NTSKEResult exchange;
+
+            await using (var first = Made(udp, tcp, MasterKeysFilePath: masterKeysFile))
+            {
+
+                await first.Start();
+
+                exchange = await client.GetNTSKERecords(RequestNTSPublicKeys: false);
+
+                Assert.That(exchange.Success, Is.True, $"the key exchange with the first server: {exchange.ErrorMessage}");
+
+            }
+
+            using var cookies = exchange;
+
+            await using var next = Made(udp, tcp, MasterKeysFilePath: masterKeysFile);
+
+            await next.Start();
+
+            var query = await client.QueryTime(NTSKEResponse: cookies.Response!, Timeout: TimeSpan.FromSeconds(5));
+
+            if (SameMasterKeysFile)
+                Assert.That(query.Success, Is.True,  $"the next server refused a cookie of the first: {query.ErrorMessage}");
+            else
+                Assert.That(query.Success, Is.False, "the next server, with master keys of its own, took a cookie of the first");
+
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+
+    }
+
+    #endregion
+
+    #region Sockets of the wrong kind
+
+    /// <summary>
+    /// NTP is answered on UDP alone and NTS-KE accepted on TCP alone: a unit that hands the
+    /// sockets in the wrong order, or a wrong one, is refused when the server is made, before
+    /// anything waits on them.
+    /// </summary>
+    [Test]
+    public void SocketsOfTheWrongKind_AreRefused()
+    {
+
+        using var udp = BoundUDP(IPAddress.Loopback);
+        using var tcp = ListeningTCP(IPAddress.Loopback);
+
+        Assert.Multiple(() => {
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTPSockets:   [ tcp ]), "a TCP socket for NTP");
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTSKESockets: [ udp ]), "a UDP socket for NTS-KE");
+        });
+
+    }
+
+    #endregion
+
+
+    #region Helpers
+
+    /// <summary>
+    /// A server answering on the sockets given, advertising the UDP one in its key exchange.
+    /// </summary>
+    private static NTSServer Made(Socket        UDP,
+                                  Socket        TCP,
+                                  String?       MasterKeysFilePath  = null,
+                                  NTPv5Support  NTPv5               = NTPv5Support.Disabled)
+
+        => new (ExternalURLs:           [ URL.Parse($"udp://localhost:{PortOf(UDP)}") ],
+                MasterKeysFilePath:     MasterKeysFilePath,
+                NTPv5:                  NTPv5,
+                InheritedNTPSockets:    [ UDP ],
+                InheritedNTSKESockets:  [ TCP ]);
+
+
+    private static NTSClient Client(IPPort        NTSKEPort,
+                                    IPPort        NTPPort,
+                                    NTPv5Support  NTPv5 = NTPv5Support.Disabled)
+
+        => new (DomainName.Localhost,
+                NTSKE_Port:                  NTSKEPort,
+                NTP_Port:                    NTPPort,
+                IPVersionPreference:         IPVersionPreference.IPv4Only,
+                Timeout:                     TimeSpan.FromSeconds(10),
+                RemoteCertificateValidator:  (sender, certificate, chain, tlsClient, policyErrors)
+                                                 => TLSValidationResult.Success()) {
+               NTPv5 = NTPv5
+           };
+
+
+    private static IPPort PortOf(Socket Socket)
+        => IPPort.Parse((UInt16) ((IPEndPoint) Socket.LocalEndPoint!).Port);
+
+
+    private static Socket BoundUDP(IPAddress Address)
+    {
+        var socket = new Socket(Address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(Address, 0));
+        return socket;
+    }
+
+
+    /// <summary>
+    /// What systemd binds for "ListenDatagram=123": one socket on [::] for both families.
+    /// </summary>
+    private static Socket BoundDualModeUDP()
+    {
+        var socket = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp) { DualMode = true };
+        socket.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
+        return socket;
+    }
+
+
+    private static Socket ListeningTCP(IPAddress Address)
+    {
+        var socket = new Socket(Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(Address, 0));
+        socket.Listen(16);
+        return socket;
+    }
+
+
+    private static void AssertPlainNTPv4IsAnswered(IPPort         NTPPort,
+                                                   String         Host    = "127.0.0.1",
+                                                   AddressFamily  Family  = AddressFamily.InterNetwork)
+    {
+
+        var request  = RawNtpPacket.ClientRequest();
+        var response = RawNtpExchange.TryExchange(request, Host, NTPPort, Family, TimeSpan.FromSeconds(5));
+
+        Assert.That(response, Is.Not.Null, $"no answer from {Host} port {NTPPort} to a plain NTPv4 request");
+        Assert.Multiple(() => {
+            Assert.That(response!.Mode,            Is.EqualTo(RawNtpMode.Server),         $"the mode of the answer from {Host} port {NTPPort}");
+            Assert.That(response.Version,          Is.EqualTo(4),                         $"the version of the answer from {Host} port {NTPPort}");
+            Assert.That(response.OriginTimestamp,  Is.EqualTo(request.TransmitTimestamp), $"the answer from {Host} port {NTPPort} is to another request");
+        });
+
+    }
+
+
+    private static async Task AssertNTSIsAnswered(IPPort NTSKEPort, IPPort NTPPort)
+    {
+
+        await using var client = Client(NTSKEPort, NTPPort);
+
+        using var exchange = await client.GetNTSKERecords(RequestNTSPublicKeys: false);
+
+        Assert.That(exchange.Success, Is.True, $"the key exchange on TCP port {NTSKEPort}: {exchange.ErrorMessage}");
+
+        var query = await client.QueryTime(NTSKEResponse: exchange.Response!, Timeout: TimeSpan.FromSeconds(10));
+
+        Assert.That(query.Success, Is.True, $"the NTS query on UDP port {NTPPort}: {query.ErrorMessage}");
+
+    }
+
+    #endregion
+
+}
