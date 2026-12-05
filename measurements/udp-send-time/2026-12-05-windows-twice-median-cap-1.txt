@@ -1,0 +1,26 @@
+Microsoft Windows NT 10.0.26300.0, 16 processors; 400 samples per path, 3 rounds; ms
+round | T3 mode | path | delay med | offset med (bias) | filtered offset med | filtered |err| p95 | T3>T4 | server send med/p95 (us) | credited med (us) | client T1
+1 | - | NTP basic | 0.104 | -0.005 | -0.001 | 0.028 | 0 | 35/124 | 0 | client send med 244 credited med 244 median 249.2 us
+1 | before | NTP interleaved | 0.095 | -0.005 | -0.003 | 0.028 | 0 | 37/112 | 0 | client send med 236 credited med 236 median 202.5 us
+1 | - | NTPv5 basic | 0.104 | -0.007 | -0.007 | 0.155 | 0 | NaN/NaN | NaN | client send med 255 credited med 255 median 267.3 us
+1 | before | NTPv5 interleaved | 0.091 | -0.003 | -0.002 | 0.026 | 0 | 34/109 | 0 | client send med 243 credited med 243 median 231.3 us
+1 | capped | NTP interleaved | 0.064 | +0.014 | +0.011 | 0.076 | 1 | 36/120 | 36 | client send med 258 credited med 258 median 252.2 us
+1 | capped | NTPv5 interleaved | 0.057 | +0.011 | +0.010 | 0.029 | 7 | 40/105 | 40 | client send med 237 credited med 237 median 234.2 us
+1 | after | NTP interleaved | 0.058 | +0.013 | +0.010 | 0.127 | 6 | 34/126 | 34 | client send med 234 credited med 234 median 260.1 us
+1 | after | NTPv5 interleaved | 0.056 | +0.014 | +0.011 | 0.018 | 4 | 35/120 | 35 | client send med 242 credited med 242 median 246.5 us
+2 | - | NTP basic | 0.094 | -0.002 | -0.002 | 0.020 | 0 | 31/122 | 0 | client send med 242 credited med 242 median 259.7 us
+2 | before | NTP interleaved | 0.089 | -0.002 | -0.001 | 0.104 | 0 | 34/118 | 0 | client send med 236 credited med 236 median 229.0 us
+2 | - | NTPv5 basic | 0.098 | -0.010 | -0.004 | 0.093 | 0 | NaN/NaN | NaN | client send med 216 credited med 216 median 200.4 us
+2 | before | NTPv5 interleaved | 0.093 | -0.007 | -0.002 | 0.063 | 0 | 40/107 | 0 | client send med 221 credited med 221 median 260.0 us
+2 | capped | NTP interleaved | 0.054 | +0.013 | +0.011 | 0.046 | 0 | 32/105 | 32 | client send med 237 credited med 237 median 237.2 us
+2 | capped | NTPv5 interleaved | 0.055 | +0.013 | +0.011 | 0.033 | 2 | 32/101 | 32 | client send med 241 credited med 241 median 218.7 us
+2 | after | NTP interleaved | 0.053 | +0.012 | +0.010 | 0.041 | 3 | 36/107 | 36 | client send med 232 credited med 232 median 242.0 us
+2 | after | NTPv5 interleaved | 0.054 | +0.014 | +0.012 | 0.110 | 12 | 36/177 | 36 | client send med 250 credited med 250 median 257.6 us
+3 | - | NTP basic | 0.088 | -0.003 | -0.003 | 0.010 | 0 | 31/99 | 0 | client send med 237 credited med 237 median 237.9 us
+3 | before | NTP interleaved | 0.091 | -0.004 | -0.001 | 0.081 | 0 | 35/110 | 0 | client send med 246 credited med 246 median 252.2 us
+3 | - | NTPv5 basic | 0.096 | -0.010 | -0.006 | 0.176 | 0 | NaN/NaN | NaN | client send med 222 credited med 222 median 207.0 us
+3 | before | NTPv5 interleaved | 0.088 | -0.004 | -0.002 | 0.094 | 0 | 34/98 | 0 | client send med 234 credited med 234 median 241.4 us
+3 | capped | NTP interleaved | 0.052 | +0.014 | +0.011 | 0.018 | 2 | 31/88 | 31 | client send med 240 credited med 240 median 239.9 us
+3 | capped | NTPv5 interleaved | 0.054 | +0.015 | +0.011 | 0.015 | 0 | 31/84 | 31 | client send med 245 credited med 245 median 235.5 us
+3 | after | NTP interleaved | 0.050 | +0.015 | +0.012 | 0.153 | 3 | 31/116 | 31 | client send med 244 credited med 244 median 243.5 us
+3 | after | NTPv5 interleaved | 0.049 | +0.014 | +0.012 | 0.020 | 8 | 31/103 | 31 | client send med 239 credited med 239 median 243.6 us

@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 5 December 2026, on .NET 11: **1818 tests green** in the hermetic gate (Norn's
-own 577 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
+Verified state on 5 December 2026, on .NET 11: **1819 tests green** in the hermetic gate (Norn's
+own 578 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
 second of two signed responses, was fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915));
 an earlier one, AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
@@ -364,7 +364,7 @@ path, UDP included: T3 came after the client's T4 in 1 to 34 of 400 samples on W
 to 16 on Linux, and the clock filter kept such samples in up to 109 of 393 windows - the same
 trap as a late T1, on the server's side. Section 10.6 has the server read T3 right before it
 writes the response, so Norn now does so in a channel, and on UDP takes the reading before the
-send plus at most twice the shortest send, as its client does for T1. Four runs before and three
+send plus at most twice the shortest send, as its client then did for T1. Four runs before and three
 after, on Windows:
 
 | Path | Before: T3 after T4 (filter picks) | Before: bias | After: T3 after T4 | After: bias | After: filter p95 |
@@ -377,11 +377,15 @@ after, on Windows:
 | NTPv5 interleaved over SSH, shared with load | 8–18 (26–56) | +0.03 to +0.04 ms | 0 | −0.02 to −0.01 ms | 0.08–0.38 ms |
 
 On Linux T3 came after T4 in 9 to 16 samples under load before, and in none after. Over SSH the
-interleaved mode is now as good as the basic mode and no better; on UDP it keeps a bias of +0.03 to
-+0.06 ms, against 0.00 to +0.03 ms of the basic mode, which is the send of the server's response
-counted to the way there. On loopback the interleaved mode has nothing to gain: what it is for, a
-transmit timestamp taken after a send that a slow interface or a timestamping NIC delays, does
-not happen here.
+interleaved mode is now as good as the basic mode and no better. On UDP it kept a bias of +0.03 to
++0.06 ms, against 0.00 to +0.03 ms of the basic mode, and that was two things. The server counted
+its send to T3: it sends on a socket it keeps, without the cost of a first datagram, and its send
+of about 30 to 45 µs on loopback comes once the datagram has left, so since Norn bf02aeb it takes
+T3 on UDP as the reading right before the send, as in a channel. And the client's T1 came early
+in every mode, as the next paragraph tells. With both changed, the median offset is −0.013 to
++0.002 ms on all five UDP paths, the interleaved ones included, on Windows and on Linux. On
+loopback the interleaved mode has nothing more to gain: what it is for, a transmit timestamp taken
+after a send that a slow interface or a timestamping NIC delays, does not happen here.
 
 The measurement found a bias of UDP first, +0.10 to +0.12 ms on NTP and NTS alike, which no
 filter could remove. Norn's client asks from a socket of its own for every query (RFC 9109), and
@@ -394,6 +398,24 @@ reading right before the send and adds the send, up to twice the shortest send s
 after T2 in 1 of 2,400 samples, by 26 µs, the filter kept none, and its maximum fell from
 0.11–1.07 ms to 0.03–0.07 ms, for a median delay some 50 µs longer. The request still carries
 the reading from before it was built, which the server echoes.
+
+The shortest send seen only ever falls, though, and in one process that asks for long it fell far
+below the usual one: to 45 µs among sends of 205 to 246 µs on Windows, to 16 µs among sends of
+about 105 µs on Linux. A send then counted for 90 and 32 µs, T1 came early, and the offset of
+every later query was off by half the rest - +0.05 to +0.07 ms on Windows, where it had been
++0.01 (`measurements/udp-send-time`). Since Norn bf02aeb the cap is the median of the last 63
+sends, which follows the sends up and down. Twice the median was tried first and let a send that
+stalled once its datagram had left count up to twice the usual cost: the late T1 was back. Three
+runs of each on each system, over the five UDP paths:
+
+| Cap of the send counted to T1 | Offset, median | T1 after T2, of 400 (filter picks) | Filtered error, p95 | Filtered error, max |
+|---|---:|---:|---:|---:|
+| twice the shortest send seen | −0.010 to +0.056 ms | 0 (0) | 0.010–0.055 ms | 0.024–0.067 ms |
+| twice the median of the last 63 | −0.018 to +0.015 ms | 0 to 38 (0 to 108) | 0.012–0.141 ms | 0.018–0.242 ms |
+| the median of the last 63 | −0.013 to +0.002 ms | 0 to 2 (0 to 2) | 0.008–0.027 ms | 0.015–0.057 ms |
+
+In the two median rows the server already reads T3 before the send. The SSH paths do not use the
+cap; they came out as before.
 
 ### Transport and PKI
 

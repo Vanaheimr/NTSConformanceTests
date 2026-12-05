@@ -1,0 +1,22 @@
+diff --git a/Norn/NTSServer/NTSServer.cs b/Norn/NTSServer/NTSServer.cs
+index 194d5cb..669c432 100644
+--- a/Norn/NTSServer/NTSServer.cs
++++ b/Norn/NTSServer/NTSServer.cs
+@@ -3428,7 +3428,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
+                 if (!isNtsFailure)
+                     exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(OverSSH
+                                                                                      ? beforeSend
+-                                                                                     : responseSendTime.T3(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)));
++                                                                                     : T3Diag.Pick(beforeSend, TimeProvider.GetUtcNow().UtcDateTime, responseSendTime)));
+ 
+                 System.Threading.Interlocked.Increment(ref ntpResponsesSent);
+ 
+@@ -3593,7 +3593,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
+             // the send plus as much of the send as counts - see UDPSendTime.
+             interleavedExchange?.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(OverChannel
+                                                                                          ? beforeSend
+-                                                                                         : responseSendTime.T3(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)));
++                                                                                         : T3Diag.Pick(beforeSend, TimeProvider.GetUtcNow().UtcDateTime, responseSendTime)));
+ 
+             System.Threading.Interlocked.Increment(ref ntpResponsesSent);
+             System.Threading.Interlocked.Increment(ref ntpv5ResponsesSent);

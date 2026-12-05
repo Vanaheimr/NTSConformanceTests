@@ -131,8 +131,8 @@ public class ClockDisplacementTests
     {
 
         // Down to a little below zero: on loopback the server can answer inside the client's
-        // send, of which T1 counts up to twice the shortest send seen - tens of microseconds at
-        // most, which RFC 5905 § 8 meets with max(δ, ρ). A displacement leaking into the delay
+        // send, of which T1 counts up to the median of the recent sends - some hundred
+        // microseconds at most, which RFC 5905 § 8 meets with max(δ, ρ). A displacement leaking into the delay
         // is seconds.
         Assert.That(measurement.Delay,
                     Is.GreaterThan(-tolerance).And.LessThan(maxPlausibleDelay),
