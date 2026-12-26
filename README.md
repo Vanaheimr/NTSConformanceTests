@@ -765,7 +765,16 @@ dotnet run --project libs/Norn/NornCLI -- serve --port 12123 --ke-port 14460 --l
 | `Measurement` | Reports numbers rather than testing a rule; `[Explicit]`, so it runs only when named: `--filter TestCategory=Measurement` |
 
 Tests whose prerequisites are missing call `Assert.Ignore` with the command needed to
-satisfy them, rather than failing.
+satisfy them, rather than failing. An interop lane of which only a part could run fails at its
+end all the same, and names every check it skipped with the reason: a skipped check proves
+nothing, and `dotnet test` alone would call the lane passed. The environment variable
+`NTS_INTEROP_SKIPS` sets this:
+
+| `NTS_INTEROP_SKIPS` | A skipped interop check |
+|---|---|
+| not set | fails the lane if another of its checks could run; where none could, as without WSL, the lane skips as a whole |
+| `fail` | fails the lane, also where every check skipped — for a CI job that has installed the peers |
+| `allow` | never fails it |
 
 ## CI
 
@@ -781,9 +790,9 @@ Two workflows, the same shape as the SSH and DNS suites:
   client direction that Windows Firewall blocks on a developer machine runs every night, and
   trixie's chrony 4.6.1 and ntpd-rs 1.4.0 are the same versions the interop table above
   names. The public-server lane runs as an informational step whose failures are read as
-  runner egress, not as findings. And a referee job moves all four submodules to master and
-  asks the question the pinned gate structurally cannot: whether the suite still agrees with
-  what Norn is about to become.
+  runner egress, not as findings. And two referee jobs move all four submodules to master and
+  ask the question the pinned gate structurally cannot: whether the suite, and in a job of its
+  own the interop peers, still agree with what Norn is about to become.
 
 ## Prerequisites
 
@@ -823,8 +832,11 @@ Without them, `NTPv5InteropTests` skips and says why.
 The chrony tests run **chronyd inside WSL as the NTS server** and connect Norn's client
 outward to it. The reverse direction — chronyd and ntpd-rs as clients against a Norn server on
 the Windows host — needs inbound TCP and UDP from the WSL subnet, which Windows Firewall may
-block. Every test that needs it probes first and skips with the reason rather than failing, so
-a machine where it is blocked still reports honestly.
+block. Every test that needs it probes first and skips with the reason, and the lane fails at
+its end with the firewall rule that is missing, for the very test host that ran (a Debug and a
+Release build are two). The rule goes by the address of WSL's subnet and not by
+`-InterfaceAlias`: Windows stores the adapter's GUID for that, WSL's adapter can come back with
+another one, and the rule then stays there, enabled, and matches nothing.
 
 ntpd-rs is handed a certificate carrying the Windows host's address as an **IP** subject
 alternative name: rustls ignores the Common Name entirely and matches only against SANs.

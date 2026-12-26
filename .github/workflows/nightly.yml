@@ -3,16 +3,16 @@ name: Nightly
 # The counterpart to ci.yml, which gates every push on the offline tests alone.
 # This runs the two lanes that cannot gate a merge — the ones that drive real
 # chronyd, ntpd-rs and gnutls-cli processes, and the ones that query public NTS
-# servers — plus the question the gate structurally cannot ask: does the suite
-# still agree with Norn's *current* master, rather than with the revision the
-# gitlinks pin?
+# servers — plus the question the gate structurally cannot ask: do the suite, and
+# those same peers, still agree with Norn's *current* master, rather than with
+# the revision the gitlinks pin?
 #
 # The interop lane is the main reason this workflow exists. On the Windows
 # developer machine those tools live inside WSL, and the reverse direction —
 # chronyd or ntpd-rs as a *client* against a Norn server on the host — needs
 # inbound TCP and UDP from the WSL subnet, which Windows Firewall blocks by
-# default; on a current dev-box run, 18 of 30 interop tests skip for exactly
-# that reason. In this container the tools are native, on the same loopback as
+# default; without a rule for it, about half of the interop tests skip there for
+# exactly that reason. In this container the tools are native, on the same loopback as
 # the server under test, with no firewall in between — so all of them run.
 #
 # Two things worth knowing about scheduled workflows: they only ever run on the
@@ -222,8 +222,8 @@ jobs:
     # against them. Red here means Norn (or Hermod, Styx or MetrologicalCBOR.NET underneath it)
     # changed in a way the suite disagrees with, and it is a finding rather
     # than a build failure — which is why this job is separate from the one
-    # above, and why the interop and online lanes are left out. One question at
-    # a time.
+    # above, and why the interop lane is a job of its own below and the online
+    # lane is left out. One question at a time.
     strategy:
       fail-fast: false
       matrix:
@@ -290,6 +290,86 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: test-results-against-norn-master-${{ matrix.leg }}
+          path: artifacts/*.trx
+
+  # ---------------------------------------------------------------------------
+  # The referee's other half: the interop peers against Norn's current master.
+  # ---------------------------------------------------------------------------
+  interop-against-norn-master:
+    # The job above asks this suite about Norn's master. This one asks the
+    # peers: chronyd, ntpd-rs, gnutls-cli, OpenSSH and the two NTPv5
+    # implementations, at the versions full-suite has them at. So where that
+    # job's interop step is green and this one is red, a submodule moved and
+    # nothing else did.
+    #
+    # It matters most for Hermod, which carries the SSH and TLS the peers talk
+    # to: by 2026-12-26 its master was 389 commits past the pin, SSH and TLS
+    # among them, and no job had put one of those before a peer.
+    #
+    # A job of its own rather than a step of the one above, so that a
+    # disagreement in the offline suite does not keep this question from being
+    # asked, nor the other way round. Debian only: a hosted Windows runner has
+    # no WSL distribution, and every check would skip.
+    name: interop-against-norn-master (debian-13-container)
+    runs-on: ubuntu-latest
+    # SYS_TIME, or chronyd and the ntpd-rs client exit at startup: see
+    # full-suite.
+    container:
+      image: debian:13
+      options: --cap-add=SYS_TIME
+    steps:
+
+      # Every step up to the build as in the two jobs above, which say why.
+      - name: Install git and the .NET prerequisites
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 tzdata
+          git config --system http.version HTTP/1.1
+
+      - name: Install the NTS tools
+        run: apt-get install -y --no-install-recommends chrony ntpd-rs gnutls-bin openssl iproute2 procps openssh-server openssh-client python3 systemd
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Move the submodules to master
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule foreach 'git fetch origin master && git checkout FETCH_HEAD'
+          echo "### Submodule revisions under test (interop)" >> "$GITHUB_STEP_SUMMARY"
+          git submodule status >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the NTPv5 peers
+        run: sh interop/setup-ntpv5-peers.sh
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Build
+        run: dotnet build NTSConformanceTests.slnx --configuration Release
+
+      # NTS_INTEROP_SKIPS=fail: every peer is installed above, so a check that
+      # skips has proved nothing and is red, also where all of them skip.
+      # SkippedInteropChecks fails the run then and names each with its reason.
+      - name: Test (interop, against Norn master)
+        timeout-minutes: 45
+        env:
+          NTS_INTEROP_SKIPS: fail
+        run: >
+          dotnet test interop/NTSInterop.LinuxTools.Tests/NTSInterop.LinuxTools.Tests.csproj
+          --configuration Release --no-build
+          --filter "TestCategory=WSL"
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFilePrefix=interop-norn-master"
+          --results-directory artifacts
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-interop-against-norn-master
           path: artifacts/*.trx
 
   # ---------------------------------------------------------------------------

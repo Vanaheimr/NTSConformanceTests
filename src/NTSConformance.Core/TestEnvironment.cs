@@ -236,6 +236,21 @@ public static class TestEnvironment
     #region Inbound UDP reachability (Windows-hosted server ← WSL client)
 
     /// <summary>
+    /// The rule that lets the peers in WSL reach a server of this test process.
+    ///
+    /// By the address the packets come from and not by -InterfaceAlias: Windows stores the
+    /// adapter's GUID for that, WSL's adapter can come back with another one, and the rule then
+    /// stays there, enabled, and matches nothing. 172.16.0.0/12 is where WSL takes the subnet of its NAT
+    /// from. The program is this very process: a Debug and a Release build are two test hosts.
+    /// </summary>
+    private static String FirewallHint
+
+        => "To enable these tests, allow it for this test host, from an elevated PowerShell: " +
+           "New-NetFirewallRule -DisplayName 'NTSConformanceTests testhost (WSL)' -Direction Inbound " +
+          $"-Program '{Environment.ProcessPath}' -RemoteAddress 172.16.0.0/12 -Action Allow";
+
+
+    /// <summary>
     /// Whether a WSL process can reach a UDP socket bound on the Windows host.
     /// Windows Firewall blocks this by default, which would otherwise look like a
     /// protocol failure in the interop tests.
@@ -281,8 +296,8 @@ public static class TestEnvironment
             if (!received.Wait(TimeSpan.FromSeconds(5)))
             {
                 diagnosis = $"No UDP datagram arrived from WSL at {hostAddress}:{port}. " +
-                             "Windows Firewall most likely blocks inbound UDP for dotnet.exe — " +
-                             "allow it, or run these tests with the Norn server inside WSL instead.";
+                             "Windows Firewall most likely blocks inbound UDP from the WSL subnet. " +
+                             FirewallHint;
                 return false;
             }
 
@@ -347,10 +362,8 @@ public static class TestEnvironment
             if (!accepted.Wait(TimeSpan.FromSeconds(3)))
                 return (false,
                         $"No TCP connection arrived from WSL at {hostAddress}:{port}. Windows Firewall " +
-                         "most likely blocks inbound TCP from the WSL subnet. To enable these tests, allow " +
-                         "inbound TCP/UDP for the test host from the WSL interface, e.g. from an elevated " +
-                         "PowerShell: New-NetFirewallRule -DisplayName 'WSL inbound' -Direction Inbound " +
-                         "-InterfaceAlias 'vEthernet (WSL*)' -Action Allow");
+                         "most likely blocks inbound TCP from the WSL subnet. " +
+                         FirewallHint);
 
             return (true, "");
 
