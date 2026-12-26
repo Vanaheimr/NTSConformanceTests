@@ -6,7 +6,7 @@ namespace NTSConformance.Core.RawNtsKe;
 
 /// <summary>
 /// The key derivation of NTS-KE over SSH: Section 5 of the specification of the NTS-KE record
-/// "SSH Key Binding" (OpenChargingTechnology/Whitepapers, NTS-over-SSH/nts-ke-ssh-key-binding.md),
+/// "SSH Key Binding" (OpenChargingTechnology/Whitepapers, SecureTimeSync/nts-ke-ssh-key-binding.md),
 /// written from that text and from nothing of Norn's or Hermod's.
 ///
 /// An SSH connection has no TLS exporter, so where RFC 8915 §5.1 calls the TLS exporter with a

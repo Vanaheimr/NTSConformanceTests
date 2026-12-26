@@ -16,7 +16,7 @@ namespace NTSConformance.NTSKE.Tests;
 /// <summary>
 /// What Norn's NTS-KE server must do over SSH with the SSH Key Binding record — Sections 3.4,
 /// 4.1 and 5.1 of its specification, version 1.0
-/// (https://github.com/OpenChargingTechnology/Whitepapers/blob/master/NTS-over-SSH/nts-ke-ssh-key-binding.md).
+/// (https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/nts-ke-ssh-key-binding.md).
 ///
 /// <para>
 /// Every request is written by this suite's own codec and sent in the NTS-KE subsystem of an SSH

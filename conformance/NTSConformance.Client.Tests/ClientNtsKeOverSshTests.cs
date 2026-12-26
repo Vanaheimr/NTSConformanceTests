@@ -14,7 +14,7 @@ namespace NTSConformance.Client.Tests;
 /// <summary>
 /// What Norn's NTS-KE client sends and accepts over SSH with the SSH Key Binding record —
 /// Sections 3.3, 4.2 and 5 of its specification, version 1.0
-/// (https://github.com/OpenChargingTechnology/Whitepapers/blob/master/NTS-over-SSH/nts-ke-ssh-key-binding.md).
+/// (https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/nts-ke-ssh-key-binding.md).
 ///
 /// <para>
 /// The server is <see cref="ScriptedNtsKeOverSshServer"/>: Hermod's SSH server with a script in

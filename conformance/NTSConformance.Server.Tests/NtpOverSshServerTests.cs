@@ -22,7 +22,8 @@ namespace NTSConformance.Server.Tests;
 /// <summary>
 /// What Norn's server must do with NTP over SSH, section 10 of the white paper "NTS Key
 /// Establishment over SSH"
-/// (https://github.com/OpenChargingTechnology/Whitepapers/blob/master/NTS-over-SSH/README.md):
+/// (since 2026-12-06 a white paper of its own, whose section n is section 10.n here:
+/// https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/NTP-over-SSH.md):
 /// the subsystem <c>ntp@open.charging.cloud</c>, and in its channel NTPv4 and NTPv5 messages,
 /// each behind a two-octet length.
 ///

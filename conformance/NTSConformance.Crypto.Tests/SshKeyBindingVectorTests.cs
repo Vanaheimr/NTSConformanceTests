@@ -11,7 +11,7 @@ namespace NTSConformance.Crypto.Tests;
 /// <summary>
 /// Recomputes every test vector of Appendix A of the specification of the NTS-KE record
 /// "SSH Key Binding", version 1.2 of 2026-11-28
-/// (https://github.com/OpenChargingTechnology/Whitepapers/blob/master/NTS-over-SSH/nts-ke-ssh-key-binding.md,
+/// (https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/nts-ke-ssh-key-binding.md,
 /// with Appendix A.4 for NTPv5), with this suite's own key derivation of Section 5.
 ///
 /// Why this exists: the record is to be registered by IANA under Specification Required

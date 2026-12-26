@@ -225,7 +225,7 @@ for in place of the one named - and each failed a test.
 ### NTS-KE over SSH — the SSH Key Binding record
 
 The record is specified in
-[nts-ke-ssh-key-binding.md](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/NTS-over-SSH/nts-ke-ssh-key-binding.md)
+[nts-ke-ssh-key-binding.md](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/nts-ke-ssh-key-binding.md)
 (version 1.0), for registration with IANA under Specification Required, which asks for a
 specification detailed enough for independent implementations to interoperate. Its test vectors
 came from Norn, the only implementation there is; a vector computed by the code it checks proves
@@ -262,7 +262,10 @@ has assigned it.
 ### NTP over SSH — section 10 of the white paper
 
 Section 10 of
-[NTS Key Establishment over SSH](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/NTS-over-SSH/README.md#10-ntp-over-ssh)
+[NTS Key Establishment over SSH](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/NTS-over-SSH.md#10-ntp-over-ssh)
+(since 6 December 2026 a white paper of its own,
+[NTP over SSH](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/NTP-over-SSH.md), whose section *n* is
+section 10.*n* here and in the tests)
 carries NTP itself over SSH: NTPv4 and NTPv5 messages in the channel of the subsystem
 `ntp@open.charging.cloud`, each behind a two-octet length, and no NTS, since the channel
 authenticates the server and protects every message. `RawNtpOverSsh` frames and reads the stream
