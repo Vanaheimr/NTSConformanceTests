@@ -7,3 +7,6 @@
 [submodule "libs/Norn"]
 	path = libs/Norn
 	url = https://github.com/Vanaheimr/Norn.git
+[submodule "libs/MetrologicalCBOR.NET"]
+	path = libs/MetrologicalCBOR.NET
+	url = https://github.com/Vanaheimr/MetrologicalCBOR.NET.git

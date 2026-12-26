@@ -74,7 +74,7 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 5 December 2026, on .NET 11: **1819 tests green** in the hermetic gate (Norn's
+Verified state on 26 December 2026, on .NET 11: **1819 tests green** in the hermetic gate (Norn's
 own 578 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
 second of two signed responses, was fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915));
 an earlier one, AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
@@ -694,7 +694,7 @@ interop/
 
 `build/CommonTestSettings.props` is imported by a `Directory.Build.props` in each tier
 rather than placed at the repository root, because a root-level file would also apply to the
-Hermod, Norn and Styx submodule builds.
+Hermod, Norn, Styx and MetrologicalCBOR.NET submodule builds.
 
 ## Running
 
@@ -778,21 +778,22 @@ Two workflows, the same shape as the SSH and DNS suites:
   client direction that Windows Firewall blocks on a developer machine runs every night, and
   trixie's chrony 4.6.1 and ntpd-rs 1.4.0 are the same versions the interop table above
   names. The public-server lane runs as an informational step whose failures are read as
-  runner egress, not as findings. And a referee job moves all three submodules to master and
+  runner egress, not as findings. And a referee job moves all four submodules to master and
   asks the question the pinned gate structurally cannot: whether the suite still agrees with
   what Norn is about to become.
 
 ## Prerequisites
 
-The .NET 11 SDK, and the three submodules checked out:
+The .NET 11 SDK, and the four submodules checked out:
 
 ```bash
 git submodule update --init --recursive
 ```
 
 `libs/Norn` is the system under test; it depends on `libs/Hermod`, which depends on
-`libs/Styx`. The existing relative `ProjectReference` paths resolve as-is with this layout.
-All three resolve over HTTPS from the public GitHub mirrors, so no account or key is needed.
+`libs/Styx`, which depends on `libs/MetrologicalCBOR.NET`. The existing relative
+`ProjectReference` paths resolve as-is with this layout: each looks for the next beside itself.
+All four resolve over HTTPS from the public GitHub mirrors, so no account or key is needed.
 
 For the WSL interop tests:
 

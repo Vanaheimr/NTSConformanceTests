@@ -16,6 +16,9 @@
   <Folder Name="/libs/Hermod/">
     <Project Path="libs/Hermod/Hermod/Hermod.csproj" />
   </Folder>
+  <Folder Name="/libs/MetrologicalCBOR.NET/">
+    <Project Path="libs/MetrologicalCBOR.NET/MetrologicalCBOR/MetrologicalCBOR.csproj" />
+  </Folder>
   <Folder Name="/libs/Norn/">
     <Project Path="libs/Norn/Norn/Norn.csproj" />
     <Project Path="libs/Norn/NornCLI/NornCLI.csproj" />
