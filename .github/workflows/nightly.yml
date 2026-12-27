@@ -239,10 +239,12 @@ jobs:
     steps:
       # HTTP/1.1 as in full-suite. Here it also covers the git fetch in the
       # next-but-one step, which is a network fetch of its own.
+      # openssh-client is for Norn's own NTSKE_OpenSSH_Tests, which belong to
+      # the offline suite and skip themselves where there is no ssh.
       - name: Install git and the .NET prerequisites (Debian container)
         if: runner.os == 'Linux'
         run: |
-          apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 tzdata
+          apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 openssh-client tzdata
           git config --system http.version HTTP/1.1
 
       - name: Allow long paths (Windows)
