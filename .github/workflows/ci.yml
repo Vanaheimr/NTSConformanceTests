@@ -84,10 +84,12 @@ jobs:
       # and a shallow clone of three repositories does not need multiplexing.
       # --system, so it holds for every git call in the job, whatever HOME or
       # repository config actions/checkout sets up for its own.
+      # openssh-client is for Norn's own NTSKE_OpenSSH_Tests, which belong to
+      # the offline suite and skip themselves where there is no ssh.
       - name: Install git and the .NET prerequisites (Debian container)
         if: runner.os == 'Linux'
         run: |
-          apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 tzdata
+          apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 openssh-client tzdata
           git config --system http.version HTTP/1.1
 
       # Windows only: Hermod carries FontAwesome icon files whose paths exceed
