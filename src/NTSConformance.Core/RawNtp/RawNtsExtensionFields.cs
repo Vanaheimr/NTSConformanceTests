@@ -106,6 +106,14 @@ public static class RawNtsExtensionFields
             return false;
         }
 
+        // § 5.6: what follows the ciphertext is "additional zero-padding". No AEAD covers it, so
+        // whoever does not look lets anyone on the way write there.
+        if (value.AsSpan(4 + paddedNonce + paddedCiphertext).ContainsAnyExcept((Byte) 0))
+        {
+            errorResponse = "The Additional Padding of an NTS Authenticator field is not zero (RFC 8915 § 5.6).";
+            return false;
+        }
+
         nonce       = value[4..(4 + nonceLength)];
         ciphertext  = value[(4 + paddedNonce)..(4 + paddedNonce + ciphertextLength)];
 

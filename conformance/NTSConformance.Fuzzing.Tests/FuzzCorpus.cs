@@ -139,6 +139,23 @@ internal static class FuzzCorpus
         return RawNtpWriter.Write(packet);
     }
 
+    /// <summary>
+    /// The message with Additional Padding (RFC 8915 § 5.6) in the authenticator it ends with,
+    /// whose length counts it. Behind the authenticator nothing is authenticated any more, so
+    /// the message is as authentic as before - as long as the padding is zero.
+    /// </summary>
+    public static Byte[] WithAdditionalPadding(Byte[] message, Int32 authenticatorOffset, Int32 padding)
+    {
+
+        var padded = Bytes.Concat(message, new Byte[padding]);
+
+        BinaryPrimitives.WriteUInt16BigEndian(padded.AsSpan(authenticatorOffset + 2),
+                                              (UInt16) (message.Length + padding - authenticatorOffset));
+
+        return padded;
+
+    }
+
     private static RawExtensionField Debug(Int32 length)
         => RawExtensionField.Create(RawExtensionFieldTypes.Debug, [ .. Enumerable.Range(0, length).Select(i => (Byte) ('a' + i % 26)) ]);
 
@@ -187,6 +204,14 @@ internal static class FuzzCorpus
                       S2CKey,
                       RawNtsExtensionFields.NtsCookie(Cookie()),
                       Debug(24)),
+
+        // The header and the Unique Identifier are 48 and 36 octets.
+        WithAdditionalPadding(Authenticated(V4(RawNtpMode.Server,
+                                               RawNtsExtensionFields.UniqueIdentifier(UniqueId)),
+                                            S2CKey,
+                                            RawNtsExtensionFields.NtsCookie(Cookie())),
+                              48 + 36,
+                              16),
 
         RawNtpWriter.Write(V4(RawNtpMode.Server,
                               RawNtsExtensionFields.UniqueIdentifier(UniqueId),
@@ -269,7 +294,12 @@ internal static class FuzzCorpus
 
         Authenticated(V5(4, V5UniqueId),
                       S2CKey,
-                      RawNtsExtensionFields.EncodeField(RawNtsExtensionFields.NtsCookie(Cookie(0x8001))))
+                      RawNtsExtensionFields.EncodeField(RawNtsExtensionFields.NtsCookie(Cookie(0x8001)))),
+
+        // The header, the Draft Identification and the Unique Identifier are 48, 28 and 36 octets.
+        WithAdditionalPadding(Authenticated(V5(4, V5UniqueId), S2CKey),
+                              48 + 28 + 36,
+                              16)
 
     ];
 

@@ -222,6 +222,33 @@ public class NtpV5FuzzTests
 
     #endregion
 
+    #region AdditionalPadding_IsZero_OrTheResponseIsRefused(Octet, IsAuthentic)
+
+    /// <summary>
+    /// RFC 8915 § 5.6: "additional zero-padding". It comes after what the AEAD covers, so an
+    /// octet written there on the way is noticed only by whoever looks. The nightly fuzzing of
+    /// 28 December 2026 found that Norn does and this suite's own reader did not.
+    /// </summary>
+    [TestCase((Byte) 0x00, true)]
+    [TestCase((Byte) 0x01, false)]
+    public void AdditionalPadding_IsZero_OrTheResponseIsRefused(Byte Octet, Boolean IsAuthentic)
+    {
+
+        var response   = (Byte[]) FuzzCorpus.V5Responses[^1].Clone();
+        response[^1]   = Octet;
+
+        var reference  = RawNtpV5Nts.TryVerifyResponse(response, 15, FuzzCorpus.S2CKey, FuzzCorpus.UniqueId, out _, out var error);
+        var norn       = NTPv5NTS.TryVerifyResponse(response, FuzzCorpus.UniqueId, FuzzCorpus.S2CKey, AEADAlgorithms.AES_SIV_CMAC_256, out _, out _, out var errorResponse);
+
+        Assert.Multiple(() => {
+            Assert.That(reference,  Is.EqualTo(IsAuthentic), $"the reference: {error}");
+            Assert.That(norn,       Is.EqualTo(IsAuthentic), $"Norn: {errorResponse}");
+        });
+
+    }
+
+    #endregion
+
     #region ASignedResponse_IsReadOrRefused()
 
     [Test]
