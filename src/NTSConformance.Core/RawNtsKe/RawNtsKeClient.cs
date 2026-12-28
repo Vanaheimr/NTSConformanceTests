@@ -114,13 +114,18 @@ public static class RawNtsKeClient
     /// <param name="offerAlpn">
     /// Whether to advertise ntske/1. Off lets a test check what the server does without it.
     /// </param>
+    /// <param name="replyTimeout">
+    /// How long to wait for the reply once the request is sent, where that is to be shorter than
+    /// <paramref name="timeout"/>, which covers the connection and the handshake as well.
+    /// </param>
     public static async Task<RawNtsKeExchange> ExchangeAsync(String             host,
                                                              IPPort             port,
                                                              Byte[]             requestRecords,
                                                              TimeSpan?          timeout           = null,
                                                              Boolean            offerAlpn         = true,
                                                              CancellationToken  cancellationToken = default,
-                                                             Int32?             writeChunkSize    = null)
+                                                             Int32?             writeChunkSize    = null,
+                                                             TimeSpan?          replyTimeout      = null)
     {
 
         var effectiveTimeout = timeout ?? TimeSpan.FromSeconds(15);
@@ -189,6 +194,12 @@ public static class RawNtsKeClient
             {
                 await sslStream.WriteAsync(requestRecords, timeoutCts.Token);
                 await sslStream.FlushAsync(timeoutCts.Token);
+            }
+
+            if (replyTimeout is TimeSpan forTheReply)
+            {
+                effectiveTimeout = forTheReply;
+                timeoutCts.CancelAfter(forTheReply);
             }
 
             var received = new MemoryStream();

@@ -129,6 +129,7 @@ public sealed class NornServerFixture : IAsyncDisposable
     /// <param name="ntpOverSshIdleTimeout">How long an NTP channel may be idle; never below the server's least.</param>
     /// <param name="keyPairs">The keys responses are signed with (white paper "Secure Time Synchronization" § 2.3); none by default.</param>
     /// <param name="publicKeyLeadTime">How long before its notBefore a key is named in the key exchange; one day by default.</param>
+    /// <param name="maxNtsKeConnectionsPerClient">How many NTS-KE connections one address may have open at the same time; 8 by default.</param>
     /// <remarks>
     /// That combination is the whole of RFC 8915 § 4.1.8's default: "If no record of this type
     /// is sent, the client SHALL assume a default of 123." It looked for a while as though
@@ -156,7 +157,8 @@ public sealed class NornServerFixture : IAsyncDisposable
                                                     Boolean          ntpOverSsh                    = false,
                                                     TimeSpan?        ntpOverSshIdleTimeout         = null,
                                                     IEnumerable<KeyPair>? keyPairs                 = null,
-                                                    TimeSpan?        publicKeyLeadTime             = null)
+                                                    TimeSpan?        publicKeyLeadTime             = null,
+                                                    Int32?           maxNtsKeConnectionsPerClient  = null)
 
         => FreePort.WithFreePorts(async (tcpPort, udpPort) => {
 
@@ -193,6 +195,7 @@ public sealed class NornServerFixture : IAsyncDisposable
                                 NTPOverSSHIdleTimeout:         ntpOverSshIdleTimeout,
                                 KeyPairs:                      keyPairs,
                                 PublicKeyLeadTime:             publicKeyLeadTime,
+                                MaxNTSKEConnectionsPerClient:  maxNtsKeConnectionsPerClient,
                                 SupportedAEADAlgorithms:       aeadAlgorithms,
                                 SSHPort:                       sshPort,
                                 SSHAuthenticator:              sshClientKey is null

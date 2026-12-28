@@ -218,13 +218,17 @@ public class ServerFuzzTests
 
     /// <summary>
     /// The same for NTS-KE: each message inside a TLS connection of its own, among them some that never
-    /// end. A few at a time, as the server turns away an address that opens too many. Afterwards a key exchange succeeds.
+    /// end. Afterwards a key exchange succeeds.
     /// </summary>
     [Test]
     public async Task MalformedKeyExchanges_LeaveTheServerAsItWas()
     {
 
-        await using var fixture = await NornServerFixture.StartAsync(ntpv5: NTPv5Support.Draft);
+        // More connections than the 8 an address may have by default, and than are opened here: the
+        // server frees the place of a connection a moment after its client has left, and would turn
+        // away the next one that comes before that.
+        await using var fixture = await NornServerFixture.StartAsync(ntpv5:                         NTPv5Support.Draft,
+                                                                     maxNtsKeConnectionsPerClient:  64);
 
         var layout   = new TlvLayout(Start:               0,
                                      LengthCountsHeader:  false,
@@ -260,7 +264,15 @@ public class ServerFuzzTests
 
                                  try
                                  {
-                                     return await RawNtsKeClient.ExchangeAsync("127.0.0.1", fixture.NTSKEPort, input, TimeSpan.FromSeconds(3));
+
+                                     // Ample time for the handshake, of which the first ones on a busy
+                                     // machine take seconds, and little for the reply that never comes.
+                                     return await RawNtsKeClient.ExchangeAsync("127.0.0.1",
+                                                                               fixture.NTSKEPort,
+                                                                               input,
+                                                                               timeout:       TimeSpan.FromSeconds(60),
+                                                                               replyTimeout:  TimeSpan.FromSeconds(3));
+
                                  }
                                  finally
                                  {
@@ -296,7 +308,7 @@ public class ServerFuzzTests
         TestContext.Out.WriteLine($"{succeeded} succeeded, {refused} refused with an Error record, {silent} without a response");
 
         Assert.Multiple(() => {
-            Assert.That(connected,  Is.EqualTo(48 * FuzzRun.Factor),  "TLS handshakes");
+            Assert.That(connected,  Is.EqualTo(48 * FuzzRun.Factor),  $"TLS handshakes; the server rejected {fixture.Server.Metrics.NTSKEConnectionsRejected} connections");
             Assert.That(succeeded,  Is.GreaterThan(0), "key exchanges that succeeded all the same");
             Assert.That(refused,    Is.GreaterThan(0), "key exchanges refused with an Error record");
         });
