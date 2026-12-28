@@ -1,4 +1,4 @@
-# Norn NTP/NTS Conformance & Interoperability Test Suite
+# Network Time Security (NTS) Conformance Tests
 
 [![CI](https://github.com/Vanaheimr/NTSConformanceTests/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/NTSConformanceTests/actions/workflows/ci.yml)
 [![Nightly](https://github.com/Vanaheimr/NTSConformanceTests/actions/workflows/nightly.yml/badge.svg)](https://github.com/Vanaheimr/NTSConformanceTests/actions/workflows/nightly.yml)
