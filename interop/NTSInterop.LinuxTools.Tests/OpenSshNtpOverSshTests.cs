@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -34,6 +35,15 @@ internal static class Relay
         => Regex.Match(output, @"System clock wrong by (?<offset>[-+]?\d+\.\d+) seconds") is { Success: true } match
                ? Double.Parse(match.Groups["offset"].Value, CultureInfo.InvariantCulture)
                : null;
+
+    /// <summary>
+    /// The largest offset between Windows and WSL that says nothing against a measurement: the
+    /// 100 ms their clocks may differ by, and half of the delay measured with it. An offset is right
+    /// to half the delay and no better, and on a busy machine the delay is what a thread waits for
+    /// its turn.
+    /// </summary>
+    public static TimeSpan MaxOffset(TimeSpan delay)
+        => TimeSpan.FromMilliseconds(100) + delay / 2;
 
 }
 
@@ -99,14 +109,16 @@ public class NornClientThroughOpenSshTests
         await using var connection = await server!.ConnectAsync();
         await using var channel = await NTPOverSSHChannel.OpenAsync(connection);
 
-        var result = await Client().QueryTimeOverSSH(channel);
+        var started = Stopwatch.GetTimestamp();
+        var result  = await Client().QueryTimeOverSSH(channel);
+        var took    = Stopwatch.GetElapsedTime(started);
 
         Assert.That(result.Success, Is.True, $"{result.ErrorMessage}{Environment.NewLine}{server.Logs()}");
 
         Assert.Multiple(() => {
             Assert.That(result.Response!.Stratum,                    Is.EqualTo(10),                           "'local stratum 10'");
-            Assert.That(result.Response.ClockOffset?.Duration(),     Is.LessThan(TimeSpan.FromMilliseconds(100)), "WSL's clock follows Windows'");
-            Assert.That(result.Response.RoundTripDelay?.Duration(),  Is.LessThan(TimeSpan.FromMilliseconds(100)), "SSH, a relay and loopback");
+            Assert.That(result.Response.ClockOffset?.Duration(),     Is.LessThan(Relay.MaxOffset(result.Response.RoundTripDelay!.Value)), "WSL's clock follows Windows'");
+            Assert.That(result.Response.RoundTripDelay?.Duration(),  Is.LessThan(took + TimeSpan.FromMilliseconds(1)), "no longer than the query");
         });
 
     }
@@ -266,7 +278,7 @@ public class NornNTPv5ClientThroughOpenSshTests
         var result = await Client().QueryNTPv5OverSSH(channel);
 
         Assert.That(result.Success, Is.True, $"{result.ErrorMessage}{Environment.NewLine}{server.Logs()}");
-        Assert.That(result.Measurement?.BestOffset.Duration(), Is.LessThan(TimeSpan.FromMilliseconds(100)), "WSL's clock follows Windows'");
+        Assert.That(result.Measurement?.BestOffset.Duration(), Is.LessThan(Relay.MaxOffset(result.Measurement!.BestDelay)), "WSL's clock follows Windows'");
 
     }
 

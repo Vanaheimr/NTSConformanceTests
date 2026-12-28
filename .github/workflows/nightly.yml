@@ -234,8 +234,8 @@ jobs:
     # pointed at any Norn revision. Nothing in the gate notices when Norn
     # moves, because a push to Norn does not touch this repository at all.
     #
-    # So: check all four submodules out at master and run the offline suite
-    # against them. Red here means Norn (or Hermod, Styx or MetrologicalCBOR.NET underneath it)
+    # So: check all five submodules out at master and run the offline suite
+    # against them. Red here means Norn (or Hermod, Styx, TOTP.NET or MetrologicalCBOR.NET underneath it)
     # changed in a way the suite disagrees with, and it is a finding rather
     # than a build failure — which is why this job is separate from the one
     # above, and why the interop lane is a job of its own below and the online

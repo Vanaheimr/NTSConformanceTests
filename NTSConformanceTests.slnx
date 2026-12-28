@@ -28,6 +28,9 @@
   <Folder Name="/libs/Styx/">
     <Project Path="libs/Styx/Styx/Styx.csproj" />
   </Folder>
+  <Folder Name="/libs/TOTP.NET/">
+    <Project Path="libs/TOTP.NET/TOTP/TOTP.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/NTSConformance.Core/NTSConformance.Core.csproj" />
   </Folder>

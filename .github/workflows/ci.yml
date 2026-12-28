@@ -101,11 +101,11 @@ jobs:
         if: runner.os == 'Windows'
         run: git config --system core.longpaths true
 
-      # The recursive checkout gets MetrologicalCBOR.NET, Styx, Hermod and Norn at the revisions the
+      # The recursive checkout gets MetrologicalCBOR.NET, TOTP.NET, Styx, Hermod and Norn at the revisions the
       # gitlinks name. That is the point: the gate tests the pinned set, which
       # is what a fresh clone would build. Testing against Norn's current
       # master is the nightly's job, and deliberately a different question.
-      # All four .gitmodules URLs are public (https://github.com/Vanaheimr/…),
+      # All five .gitmodules URLs are public (https://github.com/Vanaheimr/…),
       # which is what lets this work with no deploy key and no URL rewriting.
       - uses: actions/checkout@v7
         with:

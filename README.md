@@ -701,7 +701,7 @@ interop/
 
 `build/CommonTestSettings.props` is imported by a `Directory.Build.props` in each tier
 rather than placed at the repository root, because a root-level file would also apply to the
-Hermod, Norn, Styx and MetrologicalCBOR.NET submodule builds.
+Hermod, Norn, Styx, TOTP.NET and MetrologicalCBOR.NET submodule builds.
 
 ## Running
 
@@ -819,22 +819,22 @@ Two workflows, the same shape as the SSH and DNS suites:
   trixie's chrony 4.6.1 and ntpd-rs 1.4.0 are the same versions the interop table above
   names. The fuzz tests run once more, with a random seed and twenty times the inputs of the gate.
   The public-server lane runs as an informational step whose failures are read as
-  runner egress, not as findings. And two referee jobs move all four submodules to master and
+  runner egress, not as findings. And two referee jobs move all five submodules to master and
   ask the question the pinned gate structurally cannot: whether the suite, and in a job of its
   own the interop peers, still agree with what Norn is about to become.
 
 ## Prerequisites
 
-The .NET 11 SDK, and the four submodules checked out:
+The .NET 11 SDK, and the five submodules checked out:
 
 ```bash
 git submodule update --init --recursive
 ```
 
 `libs/Norn` is the system under test; it depends on `libs/Hermod`, which depends on
-`libs/Styx`, which depends on `libs/MetrologicalCBOR.NET`. The existing relative
+`libs/TOTP.NET` and on `libs/Styx`, which depends on `libs/MetrologicalCBOR.NET`. The existing relative
 `ProjectReference` paths resolve as-is with this layout: each looks for the next beside itself.
-All four resolve over HTTPS from the public GitHub mirrors, so no account or key is needed.
+All five resolve over HTTPS from the public GitHub mirrors, so no account or key is needed.
 
 For the WSL interop tests:
 

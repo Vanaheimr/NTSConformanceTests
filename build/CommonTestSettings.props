@@ -2,7 +2,7 @@
 
   <!-- Shared settings for all NTSConformance/NTSInterop projects.
        Deliberately NOT a root-level Directory.Build.props: a file at the
-       repository root would also apply to the Hermod/Norn/Styx/MetrologicalCBOR.NET submodule builds. -->
+       repository root would also apply to the Hermod/Norn/Styx/TOTP.NET/MetrologicalCBOR.NET submodule builds. -->
 
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>

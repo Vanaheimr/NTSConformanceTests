@@ -38,7 +38,7 @@ public class RateLimiterTests
 {
 
     private static IPAddress Address(Int32 index)
-        => IPAddress.Parse($"198.51.{index / 256}.{index % 256}");
+        => new ([ 198, (Byte) (51 + (index >> 16)), (Byte) (index >> 8), (Byte) index ]);
 
 
     #region The limit itself
@@ -512,62 +512,48 @@ public class RateLimiterTests
     /// least recently used entry does O(n) work per spoofed packet once full. Bounded memory
     /// without bounded work is not a defence.
     ///
-    /// The two sizes are sixty-four times apart because sixteen was not enough. A scan of a
-    /// 4096-entry table measured only about five times the cost of a 256-entry one — the
-    /// per-entry cost is not constant across those sizes — which left almost no daylight above a
-    /// threshold that also has to sit above scheduling noise. At sixty-four times the table a
-    /// scan is an order of magnitude, and a constant-time implementation is still one.
-    ///
-    /// Each size is measured five times, alternately, and the fastest run counts. One run of
-    /// 20,000 checks is a few milliseconds, which a garbage collection or a descheduled thread
-    /// can double; on a shared CI runner a constant-time limiter measured 5.3 once. The fastest of
-    /// five is the run nothing got in the way of. Measured on 2026-11-28, as the fastest of five:
-    /// the limiter as it is, 1.2 to 1.8; a scan of its shard on every eviction, 4.2 to 6.5; a scan
-    /// of the whole table, 62 to 120. A single run had spread the first from 0.9 to 5.1.
+    /// The sizes, the threshold and the blocks of calls are those of the store's test as well, and
+    /// for the same reasons. Measured on 2026-12-28: the limiter as it is, 1.6 to 2.9; with a scan of
+    /// its shard on every eviction, 16 to 22; a scan of the whole table had cost 43 to 76 times as
+    /// much at a quarter of the size already.
     /// </remarks>
     [Test]
     [Category(TestCategories.Slow)]
     public void Eviction_DoesNotGetSlowerAsTheTableGrows()
     {
 
-        static Double ChecksPerSecond(Int32 maxClients)
+        static Double SecondsPerCheck(Int32 maxClients)
         {
 
-            var limiter    = new NTPRateLimiter(MaxClients:    maxClients,
-                                                TimeProvider:  new ManualClock());
-            const Int32 n  = 20000;
+            var limiter = new NTPRateLimiter(MaxClients:    maxClients,
+                                             TimeProvider:  new ManualClock());
 
             // Fill first, so every measured check is one that has to evict.
             for (var i = 0; i < maxClients; i++)
                 limiter.Check(Address(i));
 
-            var watch = Stopwatch.StartNew();
-
-            for (var i = 0; i < n; i++)
-                limiter.Check(Address(maxClients + i));
-
-            watch.Stop();
-
-            return n / watch.Elapsed.TotalSeconds;
+            return CostPerCall.InTheFastestBlock(20000, i => limiter.Check(Address(maxClients + i)));
 
         }
 
         // Warm up, so JIT compilation does not land inside the first measurement.
-        ChecksPerSecond(64);
+        SecondsPerCheck(64);
 
-        Double small = 0, large = 0;
+        Double small = Double.MaxValue, large = Double.MaxValue;
 
         for (var round = 0; round < 5; round++)
         {
-            small = Math.Max(small, ChecksPerSecond(256));
-            large = Math.Max(large, ChecksPerSecond(16384));
+            small = Math.Min(small, SecondsPerCheck(256));
+            large = Math.Min(large, SecondsPerCheck(65536));
         }
 
-        Assert.That(small / large,
-                    Is.LessThan(4.0),
-                    $"a sixty-fourfold larger table cost {small / large:F1}× per check, which is " +
-                    $"the signature of a scan: {small:F0}/s at 256 entries against {large:F0}/s " +
-                    $"at 16384. The size of that table is what a flood of forged addresses " +
+        TestContext.Out.WriteLine($"{large / small:F2}x: {small * 1e9:F0} ns at 256 entries, {large * 1e9:F0} ns at 65536");
+
+        Assert.That(large / small,
+                    Is.LessThan(7.0),
+                    $"a 256-fold larger table cost {large / small:F1}× per check, which is " +
+                    $"the signature of a scan: {small * 1e9:F0} ns at 256 entries against {large * 1e9:F0} ns " +
+                    $"at 65536. The size of that table is what a flood of forged addresses " +
                     $"controls.");
 
     }

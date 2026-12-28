@@ -39,7 +39,7 @@ public class InterleavedTimestampStoreTests
 
 
     private static IPAddress Address(Int32 index)
-        => IPAddress.Parse($"198.51.{index / 256}.{index % 256}");
+        => new ([ 198, (Byte) (51 + (index >> 16)), (Byte) (index >> 8), (Byte) index ]);
 
 
     /// <summary>
@@ -134,19 +134,16 @@ public class InterleavedTimestampStoreTests
     /// comparison across sizes can see the shape.
     /// </para>
     /// <para>
-    /// The two sizes are sixty-four times apart, and the threshold four. That gap looks
-    /// unnecessarily wide and is not: measured against a scan, a sixteenfold larger table cost
-    /// only about five times as much per insertion, because the per-entry cost of a scan is
-    /// itself smaller in a bigger table. Sixteen times therefore left a linear implementation
-    /// sitting close enough to the threshold to slip under it on a quiet run. Sixty-four times
-    /// puts it an order of magnitude clear, while a constant-time implementation stays at one
-    /// whatever the machine is doing.
+    /// The two sizes are 256 times apart, and the threshold seven. The table is kept in up to
+    /// sixteen shards, so that one shard is only sixteen times larger in the larger table, and a
+    /// scan of the shard costs that much more and no more. Measured on 2026-12-28: the store as it
+    /// is, 1.6 to 2.9, for the memory that is no longer in the cache; with a scan of the shard on
+    /// every eviction, 16 to 22. At 16,384 entries that scan had measured 3.5 to 4.5, on both sides
+    /// of the threshold of four there was.
     /// </para>
     /// <para>
-    /// Each size is measured five times, alternately, and the fastest run counts: one run is a
-    /// few milliseconds, which a garbage collection or a descheduled thread can double, and the
-    /// fastest of five is the run nothing got in the way of. The rate limiter's test of the same
-    /// shape measured 5.3 once on a CI runner with a single run each.
+    /// Each size is measured five times, alternately, and the fastest block of calls counts, for
+    /// the reasons <see cref="CostPerCall"/> gives.
     /// </para>
     /// </summary>
     [Test]
@@ -154,43 +151,40 @@ public class InterleavedTimestampStoreTests
     public void Eviction_DoesNotGetSlowerAsTheTableGrows()
     {
 
-        static Double InsertionsPerSecond(Int32 maxClients)
+        static Double SecondsPerInsertion(Int32 maxClients)
         {
 
-            var store       = new InterleavedTimestamps(MaxClients: maxClients);
-            const Int32 n   = 20000;
+            var store = new InterleavedTimestamps(MaxClients: maxClients);
 
             // Fill first, so every measured insertion is one that has to evict.
             for (var i = 0; i < maxClients; i++)
                 Complete(store, Address(i), Request(0, 0, (UInt64) (i + 1)), (UInt64) (i + 1) << 32);
 
-            var watch = Stopwatch.StartNew();
-
-            for (var i = 0; i < n; i++)
-                Complete(store, Address(maxClients + i), Request(0, 0, (UInt64) (i + 1)), (UInt64) (i + 1) << 32);
-
-            watch.Stop();
-
-            return n / watch.Elapsed.TotalSeconds;
+            return CostPerCall.InTheFastestBlock(
+                       20000,
+                       i => Complete(store, Address(maxClients + i), Request(0, 0, (UInt64) (i + 1)), (UInt64) (i + 1) << 32)
+                   );
 
         }
 
         // Warm up, so JIT compilation does not land inside the first measurement.
-        InsertionsPerSecond(64);
+        SecondsPerInsertion(64);
 
-        Double small = 0, large = 0;
+        Double small = Double.MaxValue, large = Double.MaxValue;
 
         for (var round = 0; round < 5; round++)
         {
-            small = Math.Max(small, InsertionsPerSecond(256));
-            large = Math.Max(large, InsertionsPerSecond(16384));
+            small = Math.Min(small, SecondsPerInsertion(256));
+            large = Math.Min(large, SecondsPerInsertion(65536));
         }
 
-        Assert.That(small / large,
-                    Is.LessThan(4.0),
-                    $"a sixty-fourfold larger table cost {small / large:F1}× per insertion, which " +
-                    $"is the signature of a scan: {small:F0}/s at 256 entries against " +
-                    $"{large:F0}/s at 16384. Eviction has to be independent of the table size, " +
+        TestContext.Out.WriteLine($"{large / small:F2}x: {small * 1e9:F0} ns at 256 entries, {large * 1e9:F0} ns at 65536");
+
+        Assert.That(large / small,
+                    Is.LessThan(7.0),
+                    $"a 256-fold larger table cost {large / small:F1}× per insertion, which " +
+                    $"is the signature of a scan: {small * 1e9:F0} ns at 256 entries against " +
+                    $"{large * 1e9:F0} ns at 65536. Eviction has to be independent of the table size, " +
                     $"because the table size is what a flood of forged source addresses " +
                     $"controls.");
 
