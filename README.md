@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 27 December 2026, on .NET 11: **1827 tests green** in the hermetic gate (Norn's
-own 586 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
+Verified state on 28 December 2026, on .NET 11: **1861 tests green** in the hermetic gate (Norn's
+own 604 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
 second of two signed responses, was fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915));
 an earlier one, AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
 [The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
@@ -669,6 +669,8 @@ src/NTSConformance.Core/                 the harness
   Fixtures/                              Norn (with an SSH listener where asked), chronyd and ntp5-exp server
                                          fixtures, chrony-ntp5 and ntp5-exp as clients, OpenSSH's sshd and ssh
                                          with the relay of NTP over SSH, certificates, DebugX capture
+  Fuzzing/                               makes nearly valid messages of valid ones, runs a property over
+                                         them, and reduces the input that violates it
   TestClock.cs                           a TimeProvider the test controls: frozen, or displaced
   UdpRelayProbe.cs                       a loopback socket that records who sent what, and can pass it on
   TestEnvironment.cs                     capability probing, Assert.Ignore gating
@@ -685,6 +687,8 @@ conformance/
                                          NTP over SSH
   NTSConformance.Cookies.Tests/          RFC 8915 §6 — opacity, forgery, rotation
   NTSConformance.CLI.Tests/              the `norn` executable, run as a process
+  NTSConformance.Fuzzing.Tests/          the parsers of NTPv4, NTPv5, NTS-KE and cookies, and a running
+                                         server, against hundreds of thousands of nearly valid messages
 interop/
   NTSInterop.LinuxTools.Tests/           chronyd, ntpd-rs, gnutls-cli, the NTPv5 peers chrony-ntp5 and ntp5-exp,
                                          OpenSSH's sshd and ssh for NTP over SSH, and systemd-socket-activate
@@ -732,6 +736,29 @@ A single area:
 dotnet test conformance/NTSConformance.Cookies.Tests/NTSConformance.Cookies.Tests.csproj
 ```
 
+### Fuzzing
+
+`NTSConformance.Fuzzing.Tests` takes valid messages and changes each in one to four places: bits
+and lengths, but also whole fields, which it removes, repeats, moves, retypes and resizes. No
+parser may throw, and each has to agree with this suite's own reader: accept what that accepts,
+read it the same, and refuse the rest. What Norn takes for authenticated is checked with this
+suite's own AES-SIV, an answer may never be longer than its request, and a running server has to
+come through it without an exception.
+
+The gate uses the same seed every time and takes some twenty seconds. To look elsewhere, or
+longer, set the seed and how many times as many inputs to make:
+
+```powershell
+$env:NTS_FUZZ_SEED = "random"
+$env:NTS_FUZZ_FACTOR = "20"
+dotnet test conformance/NTSConformance.Fuzzing.Tests
+```
+
+A failure names its seed, which finds it again, and dumps the smallest input that shows it. It
+has found that a debug extension field of some 22,000 octets that are not UTF-8 made Norn's
+parser throw, that a public key record that is none made the client's query throw, and that a
+truncated record at the end of an NTS-KE message was overlooked; all three are fixed in Norn.
+
 ### The tool itself
 
 Norn's command line lives in the submodule and is built along with everything else. Against a
@@ -760,6 +787,7 @@ dotnet run --project libs/Norn/NornCLI -- serve --port 12123 --ke-port 14460 --l
 | `Online` | Needs outbound internet to public NTS servers |
 | `WSL` | Needs chrony / ntpd-rs / gnutls — inside WSL on Windows, installed natively on GNU/Linux |
 | `Loopback` | Drives a real in-process Norn server over loopback |
+| `Fuzz` | Checks a property for thousands of mutated messages; `NTS_FUZZ_SEED` and `NTS_FUZZ_FACTOR` set which and how many (see [Fuzzing](#fuzzing)) |
 | `Slow` | Runs longer than about five seconds |
 | `KnownIssue` | Pins an open defect — none at present, see [Results](#results) |
 | `Measurement` | Reports numbers rather than testing a rule; `[Explicit]`, so it runs only when named: `--filter TestCategory=Measurement` |
@@ -789,7 +817,8 @@ Two workflows, the same shape as the SSH and DNS suites:
   container, where chronyd, ntpd-rs and gnutls-cli sit on the same loopback as Norn — so the
   client direction that Windows Firewall blocks on a developer machine runs every night, and
   trixie's chrony 4.6.1 and ntpd-rs 1.4.0 are the same versions the interop table above
-  names. The public-server lane runs as an informational step whose failures are read as
+  names. The fuzz tests run once more, with a random seed and twenty times the inputs of the gate.
+  The public-server lane runs as an informational step whose failures are read as
   runner egress, not as findings. And two referee jobs move all four submodules to master and
   ask the question the pinned gate structurally cannot: whether the suite, and in a job of its
   own the interop peers, still agree with what Norn is about to become.

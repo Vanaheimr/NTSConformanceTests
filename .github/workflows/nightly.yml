@@ -138,6 +138,22 @@ jobs:
           --logger "trx;LogFilePrefix=offline-${{ matrix.leg }}"
           --results-directory artifacts
 
+      # Fatal: the gate fuzzes the parsers with the same seed every time, so that a
+      # push is judged by its change and not by luck. Here the seed is a new one
+      # every night and the inputs are twenty times as many. A red is a defect
+      # that was there before; the message names the seed that finds it again,
+      # and the smallest input that shows it.
+      - name: Test (fuzzing with a random seed)
+        timeout-minutes: 30
+        env:
+          NTS_FUZZ_SEED: random
+          NTS_FUZZ_FACTOR: 20
+        run: >
+          dotnet test conformance/NTSConformance.Fuzzing.Tests --configuration Release --no-build
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFilePrefix=fuzzing-${{ matrix.leg }}"
+          --results-directory artifacts
+
       # Fatal on Linux, where the tools are present and on the same loopback: a
       # red here is a real interoperability regression — chronyd, ntpd-rs or
       # gnutls-cli disagreeing with what Norn put on the wire, in either

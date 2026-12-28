@@ -38,4 +38,10 @@ public static class TestCategories
     /// </summary>
     public const String Measurement = "Measurement";
 
+    /// <summary>
+    /// Checks a property for thousands of mutated inputs. Part of the gate, with a fixed seed; the
+    /// nightly run repeats the category with a random one and more inputs (see FuzzRun).
+    /// </summary>
+    public const String Fuzz        = "Fuzz";
+
 }
