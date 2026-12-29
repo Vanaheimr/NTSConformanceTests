@@ -74,11 +74,13 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 28 December 2026, on .NET 11: **1863 tests green** in the hermetic gate (Norn's
-own 604 included), and no open deviation. The last, Norn's NTPv4 client measuring with the
-second of two signed responses, was fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915));
-an earlier one, AES-128-GCM-SIV against chronyd, was resolved and its cause is described under
-[The AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
+Verified state on 29 December 2026, on .NET 11: **1913 tests green** in the hermetic gate (Norn's
+own 604 included), and no open deviation from a MUST. Three answers that Norn's client should
+refuse and takes are open as `KnownIssue`, see [A time server that lies](#a-time-server-that-lies).
+The last deviation, Norn's NTPv4 client measuring with the second of two signed responses, was
+fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915)); an earlier one,
+AES-128-GCM-SIV against chronyd, was resolved and its cause is described under [The
+AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
 
 Interoperability is confirmed against five independent implementations, in every direction:
 
@@ -97,6 +99,54 @@ queried with certificate validation switched on.
 That spread is deliberate rather than thorough-looking: Norn's own client, GnuTLS, SChannel and
 rustls disagree about what to accept, and every high-value defect this suite found was visible to
 exactly one of them.
+
+### A time server that lies
+
+A server that is broken in one way at a time says more about a client than any number of good
+ones. `EvilTimeServer`, in `src/NTSConformance.Core/Evil`, speaks NTS-KE and NTPv4, with NTS and
+without, correctly in everything but the trick it is told to play: 33 of them, from an authentic
+lie to a key exchange that never ends. Each names who could do it - the server itself, or
+somebody on the way to it - and what the RFCs ask of a client: that it must refuse the answer,
+that it should, that it takes the true time or none, or that it cannot tell.
+
+The last is the point of some: **NTS says who speaks, not that it is true.** An authentic server
+that is an hour fast is believed by every client that asks only this one, and an answer held back
+on the way moves the clock by half of the delay with every key intact (RFC 8915 §8.6). What helps
+against the first is others: chronyd outvotes one liar among three, and follows two that agree on
+the lie. Norn has no selection among servers of its own.
+
+`ClientAgainstTheEvilTimeServerTests` runs Norn's client against all of them, and
+`EvilTimeServerTests` in the interop lane chronyd and ntpd-rs. Everything a client *must* refuse,
+Norn and chronyd refuse. Where the three differ, or fall short of what they *should* do:
+
+| Trick | | Norn | chronyd 4.6.1 | ntpd-rs 1.4 |
+|---|---|:--:|:--:|:--:|
+| `negative-delay` | the server says it held the request for longer than the exchange took | **taken** | refused | measured |
+| `sent-before-received` | it answered before it was asked | refused | refused | measured |
+| `far-from-the-root` | a root distance of more than 16 s | refused | refused | measured |
+| `set-tomorrow` | its clock was last set after the answer was sent | **taken** | taken | measured |
+| `beyond-the-certificate` | a time at which its certificate is no longer valid (RFC 8915 §8.5) | **taken** | taken | measured |
+| `no-alpn` | it did not select `ntske/1` | refused | refused | measured |
+| `zero-transmit`, `unsynchronized`, `stratum-16` | it says itself that it has no time | refused | refused | measured |
+| `endless-key-exchange` | records without an end | stops | stops, within 100 kB | took all 64 MB on offer |
+
+*Measured* is not *taken*: ntpd-rs lists an offset for every source that answers and decides later,
+among several, which of them to go by. With the one source of this test it never comes to that, and
+with more it would set the clock of the machine, so what it would decide is not known from here.
+
+The three of Norn are no violations of a MUST. They are tagged `KnownIssue`, and are open.
+
+NTPv5 is not covered: the server does not speak it.
+
+It is a command line tool as well, for clients that are not in this repository. It listens on the
+loopback address unless told otherwise:
+
+```powershell
+dotnet run --project src/EvilTimeServer -- --list
+dotnet run --project src/EvilTimeServer -- --trick lie --trust-anchor evil-ca.pem
+```
+
+Point nothing at it whose clock you need.
 
 ### The AES-128-GCM-SIV exporter context
 
@@ -669,12 +719,15 @@ src/NTSConformance.Core/                 the harness
   Fixtures/                              Norn (with an SSH listener where asked), chronyd and ntp5-exp server
                                          fixtures, chrony-ntp5 and ntp5-exp as clients, OpenSSH's sshd and ssh
                                          with the relay of NTP over SSH, certificates, DebugX capture
+  Evil/                                  an NTS server that deceives its clients, its 33 tricks, and what
+                                         a client has to make of each
   Fuzzing/                               makes nearly valid messages of valid ones, runs a property over
                                          them, and reduces the input that violates it
   TestClock.cs                           a TimeProvider the test controls: frozen, or displaced
   UdpRelayProbe.cs                       a loopback socket that records who sent what, and can pass it on
   TestEnvironment.cs                     capability probing, Assert.Ignore gating
   Wsl.cs                                 WSL bridge on Windows, /bin/sh natively on GNU/Linux
+src/EvilTimeServer/                      that server as a command line tool
 conformance/
   NTSConformance.WireFormat.Tests/       RFC 5905 header, RFC 7822 framing, timestamps, the registries
   NTSConformance.Crypto.Tests/           RFC 5297 / 4493 / 5869 vectors, differential vs reference,
@@ -711,8 +764,9 @@ Everything that needs no network and no WSL — this is the gate, and it must st
 dotnet test NTSConformanceTests.slnx --filter "TestCategory!=Online&TestCategory!=WSL&TestCategory!=KnownIssue"
 ```
 
-Include anything tagged `KnownIssue`. None is at present; a deviation found later is tagged so,
-and its tests fail as they should until Norn conforms:
+Include anything tagged `KnownIssue`: at present three answers Norn's client should refuse, see
+[A time server that lies](#a-time-server-that-lies). These tests fail as they should until Norn
+conforms:
 
 ```bash
 dotnet test NTSConformanceTests.slnx --filter "TestCategory!=Online&TestCategory!=WSL"
@@ -789,7 +843,7 @@ dotnet run --project libs/Norn/NornCLI -- serve --port 12123 --ke-port 14460 --l
 | `Loopback` | Drives a real in-process Norn server over loopback |
 | `Fuzz` | Checks a property for thousands of mutated messages; `NTS_FUZZ_SEED` and `NTS_FUZZ_FACTOR` set which and how many (see [Fuzzing](#fuzzing)) |
 | `Slow` | Runs longer than about five seconds |
-| `KnownIssue` | Pins an open defect — none at present, see [Results](#results) |
+| `KnownIssue` | Pins an open defect — three at present, see [A time server that lies](#a-time-server-that-lies) |
 | `Measurement` | Reports numbers rather than testing a rule; `[Explicit]`, so it runs only when named: `--filter TestCategory=Measurement` |
 
 Tests whose prerequisites are missing call `Assert.Ignore` with the command needed to

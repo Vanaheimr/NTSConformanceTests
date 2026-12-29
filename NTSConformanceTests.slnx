@@ -32,6 +32,7 @@
     <Project Path="libs/TOTP.NET/TOTP/TOTP.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/EvilTimeServer/EvilTimeServer.csproj" />
     <Project Path="src/NTSConformance.Core/NTSConformance.Core.csproj" />
   </Folder>
 </Solution>

@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\NTSConformance.Core\NTSConformance.Core.csproj" />
+    <ProjectReference Include="..\..\src\EvilTimeServer\EvilTimeServer.csproj" />
   </ItemGroup>
 
 </Project>

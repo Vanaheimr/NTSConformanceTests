@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>evil-time-server</AssemblyName>
+    <RootNamespace>EvilTimeServerCLI</RootNamespace>
+    <Description>An NTS server that deceives its clients, to be pointed at any of them: one trick of the catalogue at a time, from the command line.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NTSConformance.Core\NTSConformance.Core.csproj" />
+  </ItemGroup>
+
+</Project>
