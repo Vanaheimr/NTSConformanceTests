@@ -74,10 +74,10 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 29 December 2026, on .NET 11: **1913 tests green** in the hermetic gate (Norn's
-own 604 included), and no open deviation from a MUST. Three answers that Norn's client should
-refuse and takes are open as `KnownIssue`, see [A time server that lies](#a-time-server-that-lies).
-The last deviation, Norn's NTPv4 client measuring with the second of two signed responses, was
+Verified state on 29 December 2026, on .NET 11: **1951 tests green** in the hermetic gate (Norn's
+own 630 included), and no open deviation. The last three, answers that Norn's client should refuse
+and took, were fixed in Norn on that day, see [A time server that lies](#a-time-server-that-lies).
+The last one before them, Norn's NTPv4 client measuring with the second of two signed responses, was
 fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915)); an earlier one,
 AES-128-GCM-SIV against chronyd, was resolved and its cause is described under [The
 AES-128-GCM-SIV exporter context](#the-aes-128-gcm-siv-exporter-context).
@@ -117,15 +117,15 @@ the lie. Norn has no selection among servers of its own.
 
 `ClientAgainstTheEvilTimeServerTests` runs Norn's client against all of them, and
 `EvilTimeServerTests` in the interop lane chronyd and ntpd-rs. Everything a client *must* refuse,
-Norn and chronyd refuse. Where the three differ, or fall short of what they *should* do:
+Norn and chronyd refuse, and Norn what a client *should* refuse as well. Where the three differ:
 
 | Trick | | Norn | chronyd 4.6.1 | ntpd-rs 1.4 |
 |---|---|:--:|:--:|:--:|
-| `negative-delay` | the server says it held the request for longer than the exchange took | **taken** | refused | measured |
+| `negative-delay` | the server says it held the request for longer than the exchange took | refused | refused | measured |
 | `sent-before-received` | it answered before it was asked | refused | refused | measured |
 | `far-from-the-root` | a root distance of more than 16 s | refused | refused | measured |
-| `set-tomorrow` | its clock was last set after the answer was sent | **taken** | taken | measured |
-| `beyond-the-certificate` | a time at which its certificate is no longer valid (RFC 8915 §8.5) | **taken** | taken | measured |
+| `set-tomorrow` | its clock was last set after the answer was sent | refused | taken | measured |
+| `beyond-the-certificate` | a time at which its certificate is no longer valid (RFC 8915 §8.5) | refused | taken | measured |
 | `no-alpn` | it did not select `ntske/1` | refused | refused | measured |
 | `zero-transmit`, `unsynchronized`, `stratum-16` | it says itself that it has no time | refused | refused | measured |
 | `endless-key-exchange` | records without an end | stops | stops, within 100 kB | took all 64 MB on offer |
@@ -134,7 +134,19 @@ Norn and chronyd refuse. Where the three differ, or fall short of what they *sho
 among several, which of them to go by. With the one source of this test it never comes to that, and
 with more it would set the clock of the machine, so what it would decide is not known from here.
 
-The three of Norn are no violations of a MUST. They are tagged `KnownIssue`, and are open.
+Norn took three of these until this server showed it: `negative-delay`, `set-tomorrow` and
+`beyond-the-certificate`. It refuses them now in NTPv4 and, where they exist there, in NTPv5, over
+UDP, SSH and TLS and in the interleaved mode. What must not come of that is an honest server that is
+refused, and that is tested as much:
+
+- The hold time is held against a stopwatch started before the request was sent, and not against the
+  client's clock, so neither a busy machine nor a clock that is set in between makes it wrong. 50 ms
+  are allowed for clocks that advance in ticks.
+- The certificate has to be valid at the time of the key exchange, by the server's account. An
+  association may outlive it, for which RFC 8915 §8.5 finds a new key exchange "normally not
+  necessary".
+- A client whose clock is wrong, one that starts in 1970 included, is given the right time. One that
+  accepts an expired certificate knowingly, by a validator of its own, gets the time as well.
 
 NTPv5 is not covered: the server does not speak it.
 
@@ -764,9 +776,8 @@ Everything that needs no network and no WSL — this is the gate, and it must st
 dotnet test NTSConformanceTests.slnx --filter "TestCategory!=Online&TestCategory!=WSL&TestCategory!=KnownIssue"
 ```
 
-Include anything tagged `KnownIssue`: at present three answers Norn's client should refuse, see
-[A time server that lies](#a-time-server-that-lies). These tests fail as they should until Norn
-conforms:
+Include anything tagged `KnownIssue`. None is at present; a deviation found later is tagged so,
+and its tests fail as they should until Norn conforms:
 
 ```bash
 dotnet test NTSConformanceTests.slnx --filter "TestCategory!=Online&TestCategory!=WSL"
@@ -843,7 +854,7 @@ dotnet run --project libs/Norn/NornCLI -- serve --port 12123 --ke-port 14460 --l
 | `Loopback` | Drives a real in-process Norn server over loopback |
 | `Fuzz` | Checks a property for thousands of mutated messages; `NTS_FUZZ_SEED` and `NTS_FUZZ_FACTOR` set which and how many (see [Fuzzing](#fuzzing)) |
 | `Slow` | Runs longer than about five seconds |
-| `KnownIssue` | Pins an open defect — three at present, see [A time server that lies](#a-time-server-that-lies) |
+| `KnownIssue` | Pins an open defect — none at present, see [Results](#results) |
 | `Measurement` | Reports numbers rather than testing a rule; `[Explicit]`, so it runs only when named: `--filter TestCategory=Measurement` |
 
 Tests whose prerequisites are missing call `Assert.Ignore` with the command needed to

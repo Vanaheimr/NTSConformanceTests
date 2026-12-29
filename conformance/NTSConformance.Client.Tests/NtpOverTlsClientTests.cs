@@ -318,6 +318,21 @@ public class NtpOverTlsClientTests
 
     }
 
+    /// <summary>RFC 5905 § 8: the server says it held the request for two hours, of an exchange of milliseconds.</summary>
+    [Test]
+    public Task AHoldTimeLongerThanTheExchange_IsIgnored()
+        => IgnoredFor("RFC 5905 § 8", response => response.ReceiveTimestamp -= 7200UL << 32);
+
+    /// <summary>RFC 5905 A.5.1.1: the server's clock was last set a day after it answered.</summary>
+    [Test]
+    public Task AReferenceTimestampAfterTheTransmitTimestamp_IsIgnored()
+        => IgnoredFor("RFC 5905 A.5.1.1", response => response.ReferenceTimestamp = response.TransmitTimestamp + (86400UL << 32));
+
+    /// <summary>RFC 8915 § 8.5, which is as true of this TLS: a time at which the certificate just shown has long expired.</summary>
+    [Test]
+    public Task ATimeBeyondTheServersCertificate_IsIgnored()
+        => IgnoredFor("RFC 8915 § 8.5", _ => { }, serverClockOffset: TimeSpan.FromDays(40 * 365));
+
     /// <summary>
     /// A kiss - stratum 0 - is not processed (§ 7.1.1 obliges no client to) and gives no time.
     /// </summary>
@@ -481,6 +496,16 @@ public class NtpOverTlsClientTests
     [Test]
     public Task AnNtpV5ResponseWithoutATransmitTimestamp_IsIgnored()
         => IgnoredForV5("REQ.TA.NTP.ProcessResponse.40", response => response.TransmitTimestamp = 0);
+
+    /// <summary>RFC 5905 § 8 in NTPv5: the server says it held the request for two hours, of an exchange of milliseconds.</summary>
+    [Test]
+    public Task AnNtpV5HoldTimeLongerThanTheExchange_IsIgnored()
+        => IgnoredForV5("RFC 5905 § 8", response => response.ReceiveTimestamp -= 7200UL << 32);
+
+    /// <summary>RFC 8915 § 8.5 in NTPv5: a time at which the certificate just shown has long expired.</summary>
+    [Test]
+    public Task AnNtpV5TimeBeyondTheServersCertificate_IsIgnored()
+        => IgnoredForV5("RFC 8915 § 8.5", _ => { }, serverClockOffset: TimeSpan.FromDays(40 * 365));
 
     /// <summary>draft-ietf-ntp-ntpv5 § 9.5: stratum 0 is no time.</summary>
     [Test]

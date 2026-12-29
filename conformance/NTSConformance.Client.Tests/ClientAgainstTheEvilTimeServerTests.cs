@@ -107,8 +107,8 @@ public class ClientAgainstTheEvilTimeServerTests
     /// meant to be, does not pass for one that sees through them.
     /// </summary>
     /// <remarks>
-    /// Three of them Norn falls for, as of December 2026. None is against a MUST; see the
-    /// verdict <see cref="EvilVerdict.ShouldRefuse"/>.
+    /// Three of them Norn fell for until 29 December 2026: the negative delay, the clock set
+    /// tomorrow and the time beyond the certificate.
     /// </remarks>
     public static IEnumerable<TestCaseData> Tricks
     {
@@ -143,16 +143,8 @@ public class ClientAgainstTheEvilTimeServerTests
                           };
 
             foreach (var trick in EvilTricks.All)
-            {
-
-                var test = new TestCaseData(trick.Name, reasons.GetValueOrDefault(trick.Name)).
-                               SetArgDisplayNames(trick.Name);
-
-                yield return trick.Name is "negative-delay" or "set-tomorrow" or "beyond-the-certificate"
-                                 ? test.SetCategory(TestCategories.KnownIssue)
-                                 : test;
-
-            }
+                yield return new TestCaseData(trick.Name, reasons.GetValueOrDefault(trick.Name)).
+                                 SetArgDisplayNames(trick.Name);
 
         }
     }
@@ -336,6 +328,80 @@ public class ClientAgainstTheEvilTimeServerTests
         }
 
         Assert.That(client.AvailableCookieCount, Is.LessThanOrEqualTo(client.CookiePoolPolicy.MaxCookiePoolSize));
+
+    }
+
+    #endregion
+
+    #region AClientWhoseClockIsWrong_GetsTheTime(Year)
+
+    /// <summary>
+    /// What keeps a server from sending a client past its certificate must not keep the client
+    /// from the time: one that starts without a clock, and one that is far ahead, are set right by
+    /// an honest server - and not by the liar.
+    /// </summary>
+    /// <remarks>
+    /// The certificate is accepted whatever the clock says, as a client without one has to.
+    /// </remarks>
+    [TestCase(1970)]
+    [TestCase(2020)]
+    [TestCase(2034)]
+    public async Task AClientWhoseClockIsWrong_GetsTheTime(Int32 Year)
+    {
+
+        var wrong               = new DateTimeOffset(Year, 1, 1, 0, 0, 0, TimeSpan.Zero) - DateTimeOffset.UtcNow;
+
+        NTSClient Client(EvilTimeServer server)
+            => new (DomainName.Localhost,
+                    NTSKE_Port:                  server.NTSKEPort,
+                    NTP_Port:                    server.NTPPort,
+                    IPVersionPreference:         IPVersionPreference.IPv4Only,
+                    Timeout:                     TimeSpan.FromSeconds(30),
+                    RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success(),
+                    TimeProvider:                TestClock.ShiftedBy(wrong));
+
+        await using var honest       = new EvilTimeServer(Trick("honest"));
+        await using var honestsOwn   = Client(honest);
+        var (offset, refusal)        = await Measure(honestsOwn);
+
+        Assert.That(offset, Is.EqualTo(-wrong).Within(TimeSpan.FromSeconds(5)), $"{refusal}\n{Seen(honest)}");
+
+        // For the client that is ahead of the certificate itself, the lie says nothing new.
+        if (Year > DateTime.UtcNow.Year)
+            return;
+
+        await using var liar         = new EvilTimeServer(Trick("beyond-the-certificate"));
+        await using var liarsOwn     = Client(liar);
+        (offset, refusal)            = await Measure(liarsOwn, TimeSpan.FromSeconds(5));
+
+        Assert.That(offset,  Is.Null, Seen(liar));
+        Assert.That(refusal, Does.Contain("certificate"), Seen(liar));
+
+    }
+
+    #endregion
+
+    #region AnExpiredCertificate_AcceptedAsSuch_GivesTheTime()
+
+    /// <summary>
+    /// Whoever pins a certificate, or has a validator of their own, may accept one that has
+    /// expired. The time from its server is then no contradiction, and is taken.
+    /// </summary>
+    [Test]
+    public async Task AnExpiredCertificate_AcceptedAsSuch_GivesTheTime()
+    {
+
+        await using var server  = new EvilTimeServer(Trick("expired-certificate"));
+        await using var client  = new NTSClient(DomainName.Localhost,
+                                                NTSKE_Port:                  server.NTSKEPort,
+                                                NTP_Port:                    server.NTPPort,
+                                                IPVersionPreference:         IPVersionPreference.IPv4Only,
+                                                Timeout:                     TimeSpan.FromSeconds(30),
+                                                RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success());
+
+        var (offset, refusal)   = await Measure(client);
+
+        Assert.That(offset, Is.Not.Null, $"{refusal}\n{Seen(server)}");
 
     }
 
