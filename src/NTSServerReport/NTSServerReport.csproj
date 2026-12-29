@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>nts-server-report</AssemblyName>
+    <RootNamespace>NTSServerReportCLI</RootNamespace>
+    <Description>Examines an NTS server, whoever runs it, and says what of RFC 8915 it does: as text, Markdown and JSON.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NTSConformance.Core\NTSConformance.Core.csproj" />
+  </ItemGroup>
+
+</Project>

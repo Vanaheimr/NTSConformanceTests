@@ -227,8 +227,7 @@ public class PublicNtsServerTests
 
         var group    = new TimeSourceGroup("public",
                                            Servers.Select(server => new NTSServerEndpoint(DomainName.Parse(server))),
-                                           MinServers:  3,
-                                           Agreement:   TimeSourceAgreement.WithinRootDistance);
+                                           MinServers:  3);
 
         var verdict  = await group.Measure(new MeasurementEngine(new MonitoringConfig {
                                                                      NTPTimeout    = TimeSpan.FromSeconds(10),

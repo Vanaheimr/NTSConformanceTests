@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>nts-load-test</AssemblyName>
+    <RootNamespace>NTSLoadTestCLI</RootNamespace>
+    <Description>Finds out how many requests an NTS server of one's own answers, and how long they take: NTP, NTS and key exchanges.</Description>
+
+    <!-- So that a collection does not stop all clients at once in the middle of a measurement. -->
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NTSConformance.Core\NTSConformance.Core.csproj" />
+  </ItemGroup>
+
+</Project>

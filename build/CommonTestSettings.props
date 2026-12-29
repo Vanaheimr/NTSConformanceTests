@@ -10,6 +10,8 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <IsPackable>false</IsPackable>
+    <!-- Of the tools under src: a release is made of the tag v<Version>, see build/package.sh. -->
+    <Version>1.0.0</Version>
     <AnalysisLevel>latest</AnalysisLevel>
   </PropertyGroup>
 

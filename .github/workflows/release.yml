@@ -1,0 +1,81 @@
+name: Release
+
+# A tag v1.2.3 makes the draft of a release: the gate of ci.yml on both platforms, then the
+# archives of the command line tools, then the draft with the section of CHANGELOG.md for it. It
+# stays a draft until somebody has looked at it and publishes it by hand.
+#
+# From this repository and not from Norn's, though norn is one of the tools: this one pins Norn and
+# all it is made of, so the commit of the tag says what is in the archives, and the gate has
+# tested just that. Norn's own workflow builds against the current master of the others.
+#
+# Run by hand it does the same without the draft: the archives are then an artifact of the run.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  gate:
+    uses: ./.github/workflows/ci.yml
+
+  archives:
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write     # for the draft
+    steps:
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      # Before anything takes long: a tag that is not the version is a mistake, and so is a version
+      # nothing is said about.
+      - name: Check the version
+        run: |
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' build/CommonTestSettings.props)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, and build/CommonTestSettings.props says $version."
+            exit 1
+          fi
+          awk -v heading="## $version" 'index($0, heading) == 1 { found = 1; next } /^## / { found = 0 } found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no section for $version."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Pack
+        run: bash build/package.sh release
+
+      # Whether they start at all: a missing library shows here, and not at whoever downloads it.
+      - name: Try the archive for this platform
+        run: |
+          mkdir try
+          tar -C try -xzf release/nts-tools-*-linux-x64.tar.gz
+          cd try/nts-tools-*
+          ./norn --version
+          ./nts-server-report --help | head -n 1
+          ./nts-load-test     --help | head -n 1
+          ./evil-time-server  --list | head -n 3
+          cat BUILD.txt
+          if [ "$GITHUB_REF_TYPE" = tag ] && grep -q 'not a release' BUILD.txt; then exit 1; fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nts-tools
+          path: release/*
+
+      - name: Draft the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "NTS tools ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"

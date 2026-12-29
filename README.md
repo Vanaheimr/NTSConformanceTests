@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 29 December 2026, on .NET 11: **2037 tests green** in the hermetic gate (Norn's
-own 644 included), and no open deviation. The last three, answers that Norn's client should refuse
+Verified state on 29 December 2026, on .NET 11: **2091 tests green** in the hermetic gate (Norn's
+own 647 included), and no open deviation. The last three, answers that Norn's client should refuse
 and took, were fixed in Norn on that day, see [A time server that lies](#a-time-server-that-lies).
 The last one before them, Norn's NTPv4 client measuring with the second of two signed responses, was
 fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915)); an earlier one,
@@ -171,23 +171,25 @@ What it is known to take is written down by the test and does not fail it.
 `TimeSourceGroup` in Norn asks several servers and says what the time is by those that agree, or that
 there is none. `ClientAmongSeveralServersTests` gives it groups of evil servers. There are two rules:
 
-- `WithinMaxDeviation`, the default, is section 3.2.3 of the white paper [Secure Time
-  Synchronization](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/README.md):
-  the largest set of answers within a minute of one another has to be the majority. A server that is
-  an hour off is outvoted. One that is fifty seconds off is not noticed: outnumbered it does not
-  matter, and in a group of two the time is in the middle, where neither has it.
-- `WithinRootDistance`, to be asked for, is the selection of RFC 5905 §11.2.1. Every answer comes
-  with how wrong it can be, and servers contradict each other where they cannot all be right. So a
-  lie is found as soon as it is larger than the errors the servers admit, some ten milliseconds over
-  the Internet, and fifty seconds between two servers are no time instead of a wrong one. Servers with a root distance of a second or more are not counted (MAXDIST).
+- `WithinRootDistance`, the default, is section 3.2.3 of the white paper [Secure Time
+  Synchronization](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/README.md)
+  and the selection of RFC 5905 §11.2.1. Every answer comes with how wrong it can be, and servers
+  contradict each other where they cannot all be right. So a lie is found as soon as it is larger
+  than the errors the servers admit, some ten milliseconds over the Internet, and fifty seconds
+  between two servers are no time instead of a wrong one. Servers with a root distance of a second
+  or more are not counted (MAXDIST).
+- `WithinMaxDeviation`, to be asked for, was the rule of the white paper before: the largest set of
+  answers within a minute of one another has to be the majority. A server that is an hour off is
+  outvoted. One that is fifty seconds off is not noticed: outnumbered it does not matter, and in a
+  group of two the time is in the middle, where neither has it.
 
 By either rule `SetAside` names the servers that were not believed. Neither helps against a
 majority that lies, which is why the servers should be of different operators; that is a test, too.
-Against Cloudflare, PTB, Netnod and time.nl the strict rule finds one time that suits all four: they
+Against Cloudflare, PTB, Netnod and time.nl it finds one time that suits all four: they
 differ by one to five milliseconds, and each says it may be wrong by ten to eighteen.
 
-It is a command line tool as well, for clients that are not in this repository. It listens on the
-loopback address unless told otherwise:
+The server that lies is a command line tool as well, for clients that are not in this repository. It
+listens on the loopback address unless told otherwise:
 
 ```powershell
 dotnet run --project src/EvilTimeServer -- --list
@@ -195,6 +197,45 @@ dotnet run --project src/EvilTimeServer -- --trick lie --trust-anchor evil-ca.pe
 ```
 
 Point nothing at it whose clock you need.
+
+### A report on any NTS server
+
+Everything above tests Norn. `nts-server-report` examines whatever server it is pointed at, with this
+suite's own codec, and says what of RFC 8915 it does:
+
+```powershell
+dotnet run --project src/NTSServerReport -- ptbtime1.ptb.de --markdown report.md --json report.json
+```
+
+It checks the key exchange (TLS 1.3 and nothing before it, ALPN, certificate, every record), the time
+under NTS (the authenticator, the Unique Identifier, cookies and placeholders, whether the timestamps
+are possible, the root distance) and what a server has to refuse: a critical record it does not know,
+a request that is not complete, a cookie it cannot read, a request sealed with another key. A "MUST"
+that is violated makes the exit code 1, a "SHOULD" is named; whether the server knows NTPv5,
+AES-128-GCM-SIV and NTP without NTS is written down.
+
+It is meant for servers of other people as well: some fifteen requests, two seconds between any two,
+none of them made to do harm; `--brief` makes it one key exchange and two time requests. On 29 December
+2026 it found nothing to complain about at Cloudflare and PTB. Netnod's NTS NAK comes without the Unique
+Identifier, so that a client which it has answered before has to discard it (§5.7).
+
+`ServerReportTests` holds it to both sides: Norn passes every check, and of 26 of the tricks above each
+is found by the check it is meant for, which the honest server passes.
+
+### A server under load
+
+`nts-load-test` finds out how many requests a server answers, and how long they take: NTP, NTS and key
+exchanges, with as many clients at once as it is told, each of which asks again as soon as it was
+answered.
+
+```powershell
+dotnet run -c Release --project src/NTSLoadTest -- 127.0.0.1 --port 12123 --ke-port 14460 --clients 1,16,64
+```
+
+It refuses public addresses and has no switch for that: what it does to a server of somebody else's is
+an attack. `ServerUnderLoadTests` asserts no speed, as that is the machine's, but what has to hold at any: every
+answer is the right one, none is missing, the server counts what the clients count, and nothing is left
+open afterwards.
 
 ### The AES-128-GCM-SIV exporter context
 
@@ -754,7 +795,8 @@ Deliberately not covered, and why:
 ## Layout
 
 ```
-build/CommonTestSettings.props           shared MSBuild settings for every test project
+build/CommonTestSettings.props           shared MSBuild settings for every test project, and the version
+build/package.sh                         packs the command line tools of a release
 src/NTSConformance.Core/                 the harness
   RawNtp/                                independent RFC 5905 + 7822 codec, and AES-SIV
   RawNtpV5/                              independent NTPv5 codec, from the text of draft -10, and NTS for it
@@ -775,7 +817,11 @@ src/NTSConformance.Core/                 the harness
   UdpRelayProbe.cs                       a loopback socket that records who sent what, and can pass it on
   TestEnvironment.cs                     capability probing, Assert.Ignore gating
   Wsl.cs                                 WSL bridge on Windows, /bin/sh natively on GNU/Linux
-src/EvilTimeServer/                      that server as a command line tool
+  Report/                                examines an NTS server and says what of RFC 8915 it does
+  Load/                                  asks a server for as much as it can answer
+src/EvilTimeServer/                      the server that deceives, as a command line tool
+src/NTSServerReport/                     the report on an NTS server, as a command line tool
+src/NTSLoadTest/                         the load test, as a command line tool
 conformance/
   NTSConformance.WireFormat.Tests/       RFC 5905 header, RFC 7822 framing, timestamps, the registries
   NTSConformance.Crypto.Tests/           RFC 5297 / 4493 / 5869 vectors, differential vs reference,
@@ -785,7 +831,7 @@ conformance/
   NTSConformance.Client.Tests/           what the client must refuse, which clock it reads, where its query goes,
                                          the SSH Key Binding record and NTP over SSH against the client
   NTSConformance.Server.Tests/           end-to-end, plain NTP, header fields, listen address, clock, interleaved mode, NTPv5,
-                                         NTP over SSH
+                                         NTP over SSH, under load, and the report on a server
   NTSConformance.Cookies.Tests/          RFC 8915 §6 — opacity, forgery, rotation
   NTSConformance.CLI.Tests/              the `norn` executable, run as a process
   NTSConformance.Fuzzing.Tests/          the parsers of NTPv4, NTPv5, NTS-KE and cookies, and a running
@@ -907,7 +953,7 @@ nothing, and `dotnet test` alone would call the lane passed. The environment var
 
 ## CI
 
-Two workflows, the same shape as the SSH and DNS suites:
+Two workflows, the same shape as the SSH and DNS suites, and one for releases:
 
 - **`ci.yml`** gates every push and pull request with the hermetic set above — no network,
   no external tools — on `windows-latest` and in a `debian:13` container, because TLS 1.3
@@ -923,6 +969,22 @@ Two workflows, the same shape as the SSH and DNS suites:
   runner egress, not as findings. And two referee jobs move all five submodules to master and
   ask the question the pinned gate structurally cannot: whether the suite, and in a job of its
   own the interop peers, still agree with what Norn is about to become.
+- **`release.yml`** makes the draft of a release for a tag, see below.
+
+### Releases
+
+A release has the command line tools, `norn` and the three of this suite, for Windows and GNU/Linux on
+x64 and for GNU/Linux on ARM64, .NET included. It is made here and not in Norn's repository, as this one
+pins Norn and all it is made of: `BUILD.txt` in every archive names the commits, and the gate has tested
+just those. `licenses` in it has the licence of everything that is in there: Norn's is the AGPL.
+
+1. Set the version in `build/CommonTestSettings.props`, and Norn's in its `Version.props`.
+2. Write its section in [CHANGELOG.md](CHANGELOG.md).
+3. Push the tag, `v` and the version. The workflow runs the gate, packs the archives with
+   `build/package.sh`, starts those for its platform, and drafts the release.
+4. Look at the draft, and publish it.
+
+Run by hand from the Actions tab the workflow does all of it but the draft.
 
 ## Prerequisites
 

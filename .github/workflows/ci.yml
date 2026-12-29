@@ -7,6 +7,8 @@ on:
     branches: [master]
   # Manual runs from the Actions tab ("Run workflow"), same as nightly.yml.
   workflow_dispatch:
+  # release.yml runs the same gate before it packs anything.
+  workflow_call:
 
 concurrency:
   # Pull requests: one run per branch, newest wins — a run against a head

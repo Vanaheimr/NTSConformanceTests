@@ -1,0 +1,19 @@
+# Changelog
+
+What is new for those who use the tools of a release: `norn`, `nts-server-report`, `nts-load-test`
+and `evil-time-server`. The tests, and what they found, are in the [README](README.md).
+
+## 1.0.0
+
+The first release.
+
+- `norn`: a client and server of NTP with Network Time Security (RFC 8915) on the command line, with
+  `query`, `ke` and `serve`.
+- `nts-server-report`: examines an NTS server, whoever runs it, and says what of RFC 8915 it does, as
+  text, Markdown and JSON. Some fifteen requests, none of them made to do harm.
+- `nts-load-test`: how many requests an NTS server of your own answers, and how long they take. It
+  refuses public addresses.
+- `evil-time-server`: an NTS server that deceives its clients, to find out what they fall for: 46
+  tricks, 34 of them in NTPv4 and 44 in NTPv5 (draft-ietf-ntp-ntpv5-10).
+
+NTPv5 is a draft, and will change with it.

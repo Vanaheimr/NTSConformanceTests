@@ -184,13 +184,14 @@ public class ClientAmongSeveralServersTests
 
     #endregion
 
-    #region TheRuleOfTheWhitePaper_OutvotesWhatIsBeyondMaxDeviation()
+    #region WithinMaxDeviation_WhatIsBeyondItIsOutvoted()
 
     /// <summary>
-    /// The default, section 3.2.3 of the white paper: a liar an hour off is outvoted and named.
+    /// The rule to be asked for, without the errors the servers admit: a liar an hour off is outvoted
+    /// and named.
     /// </summary>
     [Test]
-    public async Task TheRuleOfTheWhitePaper_OutvotesWhatIsBeyondMaxDeviation()
+    public async Task WithinMaxDeviation_WhatIsBeyondItIsOutvoted()
     {
 
         var (verdict, setAside) = await Ask(TimeSourceAgreement.WithinMaxDeviation, 2, 3600, 0, 0);
