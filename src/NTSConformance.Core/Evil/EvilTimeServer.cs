@@ -12,6 +12,7 @@ using org.GraphDefined.Vanaheimr.Hermod;
 
 using NTSConformance.Core.Fixtures;
 using NTSConformance.Core.RawNtp;
+using NTSConformance.Core.RawNtpV5;
 using NTSConformance.Core.RawNtsKe;
 
 namespace NTSConformance.Core.Evil;
@@ -23,7 +24,7 @@ public sealed record EvilKeys(Byte[] C2SKey, Byte[] S2CKey);
 
 
 /// <summary>
-/// An NTS server that deceives its clients: NTS-KE and NTPv4, plain and with NTS, correct in
+/// An NTS server that deceives its clients: NTS-KE, NTPv4 and NTPv5, plain and with NTS, correct in
 /// everything but the one <see cref="EvilTrick"/> it plays.
 /// </summary>
 /// <remarks>
@@ -40,8 +41,14 @@ public sealed record EvilKeys(Byte[] C2SKey, Byte[] S2CKey);
 /// every implementation support.
 /// </para>
 /// <para>
-/// The NTP version is 4, as that is the one all clients speak. Without another address it
-/// listens on the loopback alone: it is no server to leave where somebody may find it.
+/// A request is answered in its own version, 4 or 5 - the latter after draft-ietf-ntp-ntpv5-10 -
+/// where the trick can be played in it. The key exchange agrees to NTPv5 where the client offers
+/// it, whether or not it names its draft: chrony-ntp5 does not, and this server is no judge of that.
+/// The keys are those of NTPv4 in both, as chrony-ntp5 and Norn derive them.
+/// </para>
+/// <para>
+/// Without another address it listens on the loopback alone: it is no server to leave where
+/// somebody may find it.
 /// </para>
 /// </remarks>
 public sealed class EvilTimeServer : IAsyncDisposable
@@ -52,7 +59,7 @@ public sealed class EvilTimeServer : IAsyncDisposable
     /// <summary>
     /// AEAD_AES_SIV_CMAC_256.
     /// </summary>
-    private const UInt16                          Aead                      = 15;
+    internal const UInt16                         Aead                      = 15;
 
     /// <summary>
     /// RFC 8915 § 5.7: "the client SHOULD be able to hold eight".
@@ -332,7 +339,7 @@ public sealed class EvilTimeServer : IAsyncDisposable
             {
 
                 // An answer of its own task, as one that is held back must not hold back others.
-                if (Read(received, receivedAt) is EvilExchange exchange)
+                if (Read(received, receivedAt) is Exchange exchange)
                     _ = Send(exchange, received.RemoteEndPoint);
 
             }
@@ -346,7 +353,31 @@ public sealed class EvilTimeServer : IAsyncDisposable
     }
 
 
-    private EvilExchange? Read(UdpReceiveResult Received, DateTime ReceivedAt)
+    /// <summary>
+    /// A request that is going to be answered, of either version.
+    /// </summary>
+    private sealed record Exchange(Int32 Version, Boolean WithNts, Int32 Number, Func<IEnumerable<ScriptedDatagram>> Answers);
+
+
+    private Exchange? Read(UdpReceiveResult Received, DateTime ReceivedAt)
+    {
+
+        var version = Received.Buffer.Length > 0 ? Received.Buffer[0] >> 3 & 0x7 : 0;
+
+        if (version is 4 or 5 && !Trick.Speaks(version))
+        {
+            Observe($"NTP     {Received.RemoteEndPoint}: a request in NTPv{version}, in which there is no '{Trick}', not answered.");
+            return null;
+        }
+
+        return version == 5
+                   ? ReadV5(Received, ReceivedAt)
+                   : ReadV4(Received, ReceivedAt);
+
+    }
+
+
+    private Exchange? ReadV4(UdpReceiveResult Received, DateTime ReceivedAt)
     {
 
         var from = Received.RemoteEndPoint;
@@ -357,7 +388,7 @@ public sealed class EvilTimeServer : IAsyncDisposable
             request!.Mode    != RawNtpMode.Client ||
             request. Version != 4)
         {
-            Observe($"NTP     {from}: no NTPv4 request, not answered. {error ?? request?.ToString()}");
+            Observe($"NTP     {from}: no NTP request, not answered. {error ?? request?.ToString()}");
             return null;
         }
 
@@ -366,15 +397,8 @@ public sealed class EvilTimeServer : IAsyncDisposable
         if (request.FirstFieldOfType(RawExtensionFieldTypes.NTSCookie)?.Value is Byte[] cookie)
         {
 
-            if (cookie.AsSpan().StartsWith(PlantedCookie))
-            {
-                Interlocked.Increment(ref plantedCookiesReceived);
-                Observe($"NTP     {from}: spent the planted cookie!");
+            if (IsPlanted(cookie, from))
                 return null;
-            }
-
-            if (cookiesSpent.Count < MaxObservations)
-                cookiesSpent.AddOrUpdate(Convert.ToHexString(cookie), 1, (_, times) => times + 1);
 
             if (!TryOpenCookie(cookie, out keys) ||
                 request.UniqueIdentifier is null ||
@@ -386,28 +410,103 @@ public sealed class EvilTimeServer : IAsyncDisposable
 
         }
 
-        else if (Trick.NeedsNts)
-        {
-            Observe($"NTP     {from}: a request without NTS, and '{Trick}' needs it, not answered.");
+        else if (IsMissingNts(from))
             return null;
-        }
 
-        return new EvilExchange(this, request, keys, ReceivedAt, TimeRequestsAnswered);
+        var exchange = new EvilExchange(this, request, keys, ReceivedAt, TimeRequestsAnswered);
+
+        return new Exchange(4, keys is not null, exchange.Number, () => Trick.Answer!(exchange));
 
     }
 
 
-    private async Task Send(EvilExchange Exchange, IPEndPoint To)
+    private Exchange? ReadV5(UdpReceiveResult Received, DateTime ReceivedAt)
+    {
+
+        var from = Received.RemoteEndPoint;
+
+        if (!RawNtpV5Packet.TryRead(Received.Buffer, out var request, out var error) ||
+            request!.Mode != 3)
+        {
+            Observe($"NTP     {from}: no NTPv5 request, not answered. {error}");
+            return null;
+        }
+
+        EvilKeys? keys = null;
+
+        if (request.Find(RawNtpV5Nts.NtsCookie)?.Data is Byte[] cookie)
+        {
+
+            if (IsPlanted(cookie, from))
+                return null;
+
+            var authenticator = request.ExtensionFields.FindIndex(field => field.Type == RawNtpV5Nts.NtsAuthenticator);
+
+            if (!TryOpenCookie(cookie, out keys) ||
+                request.Find(RawNtpV5Nts.UniqueIdentifier) is null ||
+                authenticator < 0 ||
+                !RawNtsExtensionFields.TryParseAuthenticatorValue(request.ExtensionFields[authenticator].Data, out var nonce, out var ciphertext, out error) ||
+                !RawNtpV5Nts.TryOpen(Aead, keys!.C2SKey, Received.Buffer[..RawNtpV5Nts.OffsetOf(request, authenticator)], nonce!, ciphertext!, out _, out error))
+            {
+                Observe($"NTP     {from}: an NTPv5 request with NTS that is not authentic, not answered. {error}");
+                return null;
+            }
+
+        }
+
+        else if (IsMissingNts(from))
+            return null;
+
+        var exchange = new EvilExchangeV5(this, request, keys, ReceivedAt, TimeRequestsAnswered);
+
+        return new Exchange(5, keys is not null, exchange.Number, () => Trick.AnswerNTPv5!(exchange));
+
+    }
+
+
+    /// <summary>
+    /// Count a cookie, and whether it is the one an attacker planted.
+    /// </summary>
+    private Boolean IsPlanted(Byte[] Cookie, IPEndPoint From)
+    {
+
+        if (Cookie.AsSpan().StartsWith(PlantedCookie))
+        {
+            Interlocked.Increment(ref plantedCookiesReceived);
+            Observe($"NTP     {From}: spent the planted cookie!");
+            return true;
+        }
+
+        if (cookiesSpent.Count < MaxObservations)
+            cookiesSpent.AddOrUpdate(Convert.ToHexString(Cookie), 1, (_, times) => times + 1);
+
+        return false;
+
+    }
+
+
+    private Boolean IsMissingNts(IPEndPoint From)
+    {
+
+        if (Trick.NeedsNts)
+            Observe($"NTP     {From}: a request without NTS, and '{Trick}' needs it, not answered.");
+
+        return Trick.NeedsNts;
+
+    }
+
+
+    private async Task Send(Exchange Exchange, IPEndPoint To)
     {
 
         try
         {
 
-            var answers = Trick.Answer(Exchange).ToArray();
+            var answers = Exchange.Answers().ToArray();
 
             Interlocked.Increment(ref timeRequestsAnswered);
 
-            Observe($"NTP     {To}: request {Exchange.Number + 1} {(Exchange.Keys is null ? "without" : "with")} NTS, " +
+            Observe($"NTP     {To}: request {Exchange.Number + 1} in NTPv{Exchange.Version} {(Exchange.WithNts ? "with" : "without")} NTS, " +
                     $"answered with {answers.Length} datagram(s) of '{Trick}'.");
 
             foreach (var answer in answers)
@@ -537,14 +636,21 @@ public sealed class EvilTimeServer : IAsyncDisposable
     private List<RawNtsKeRecord> Records(CapturedNtsKeRequest Request, EvilKeys Keys)
     {
 
-        if (!Request.UInt16Body(RawNtsKeRecordTypes.NextProtocolNegotiation). Contains(RawNtsKeNextProtocols.Ntpv4) ||
-            !Request.UInt16Body(RawNtsKeRecordTypes.AeadAlgorithmNegotiation).Contains(Aead))
-        {
-            Observe($"NTS-KE  a request without NTPv4 or without AEAD_AES_SIV_CMAC_256: {Request}");
-        }
+        var offered   = Request.UInt16Body(RawNtsKeRecordTypes.NextProtocolNegotiation);
+
+        UInt16? agreed = Trick.Speaks(5) && offered.Contains(RawNtsKeNextProtocols.Ntpv5Draft) ? RawNtsKeNextProtocols.Ntpv5Draft
+                       : Trick.Speaks(4) && offered.Contains(RawNtsKeNextProtocols.Ntpv4)      ? RawNtsKeNextProtocols.Ntpv4
+                       : null;
+
+        if (agreed is null || !Request.UInt16Body(RawNtsKeRecordTypes.AeadAlgorithmNegotiation).Contains(Aead))
+            Observe($"NTS-KE  a request without a version of NTP that '{Trick}' can be played in, or without AEAD_AES_SIV_CMAC_256: {Request}");
+
+        // RFC 8915 § 4.1.2: none in common is said with an empty list.
+        if (agreed is not UInt16 protocol)
+            return [ RawNtsKeRecord.NextProtocolNegotiation(), RawNtsKeRecord.EndOfMessage() ];
 
         return [
-                   RawNtsKeRecord.NextProtocolNegotiation (RawNtsKeNextProtocols.Ntpv4),
+                   RawNtsKeRecord.NextProtocolNegotiation (protocol),
                    RawNtsKeRecord.AeadAlgorithmNegotiation(Aead),
                    .. Enumerable.Range(0, CookiesPerKeyExchange).Select(_ => RawNtsKeRecord.NewCookieForNtpv4(NewCookie(Keys))),
                    RawNtsKeRecord.Ntpv4PortNegotiation(NTPPort.ToUInt16()),
@@ -634,7 +740,7 @@ public sealed class EvilTimeServer : IAsyncDisposable
 
             base.NotifyHandshakeComplete();
 
-            // § 5.1: the Protocol ID of NTPv4, the algorithm, and 0 for C2S or 1 for S2C.
+            // § 5.1: the Protocol ID of NTPv4, for NTPv5 as well, the algorithm, and 0 for C2S or 1 for S2C.
             Byte[] Key(Byte direction)
                 => m_context.ExportKeyingMaterial(ExporterLabel, [ 0x00, 0x00, 0x00, (Byte) Aead, direction ], 32);
 

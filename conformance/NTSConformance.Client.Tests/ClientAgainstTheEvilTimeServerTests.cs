@@ -8,6 +8,7 @@ using NTSConformance.Core.Evil;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
 
 namespace NTSConformance.Client.Tests;
@@ -36,7 +37,7 @@ public class ClientAgainstTheEvilTimeServerTests
     /// A client that trusts the server's certificate authority and nobody else, and has the
     /// patience a busy machine asks for: where there is an answer to take, it does not wait.
     /// </summary>
-    private static NTSClient ClientOf(EvilTimeServer Server)
+    internal static NTSClient ClientOf(EvilTimeServer Server, NTPv5Support NTPv5 = NTPv5Support.Disabled)
 
         => new (DomainName.Localhost,
                 NTSKE_Port:                  Server.NTSKEPort,
@@ -62,7 +63,9 @@ public class ClientAgainstTheEvilTimeServerTests
                                ? TLSValidationResult.Success()
                                : TLSValidationResult.Failed($"The certificate chain is not valid: {String.Join(", ", ownChain.ChainStatus.Select(status => status.Status))}");
 
-                });
+                }) {
+                    NTPv5 = NTPv5
+                };
 
 
     /// <summary>
@@ -91,10 +94,10 @@ public class ClientAgainstTheEvilTimeServerTests
     /// <summary>
     /// What went on at the server, for a test that fails.
     /// </summary>
-    private static String Seen(EvilTimeServer Server)
+    internal static String Seen(EvilTimeServer Server)
         => "The server saw:\n  " + String.Join("\n  ", Server.Observations);
 
-    private static EvilTrick Trick(String Name)
+    internal static EvilTrick Trick(String Name)
         => EvilTricks.Find(Name) ?? throw new ArgumentException($"There is no trick '{Name}'.");
 
     #endregion
@@ -137,12 +140,13 @@ public class ClientAgainstTheEvilTimeServerTests
                               { "another-name",             "certificate"                    },
                               { "no-alpn",                  "ntske/1"                        },
                               { "unoffered-aead",           "AEAD"                           },
+                              { "unoffered-protocol",       "protocol"                       },
                               { "unknown-critical-record",  "unknown critical record"        },
                               { "error-record",             "Error record"                   },
                               { "endless-key-exchange",     "maximum size"                   }
                           };
 
-            foreach (var trick in EvilTricks.All)
+            foreach (var trick in EvilTricks.Of(4))
                 yield return new TestCaseData(trick.Name, reasons.GetValueOrDefault(trick.Name)).
                                  SetArgDisplayNames(trick.Name);
 
@@ -554,7 +558,7 @@ public class ClientAgainstTheEvilTimeServerTests
 
             await using var client  = new NTSClient(DomainName.Localhost,
                                                     NTSKE_Port:           IPPort.Parse(Port("NTS-KE")),
-                                                    NTP_Port:             IPPort.Parse(Port("NTPv4")),
+                                                    NTP_Port:             IPPort.Parse(Port("NTP")),
                                                     IPVersionPreference:  IPVersionPreference.IPv4Only,
                                                     Timeout:              TimeSpan.FromSeconds(30),
                                                     RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success());

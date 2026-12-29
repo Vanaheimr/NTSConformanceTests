@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 29 December 2026, on .NET 11: **1951 tests green** in the hermetic gate (Norn's
-own 630 included), and no open deviation. The last three, answers that Norn's client should refuse
+Verified state on 29 December 2026, on .NET 11: **2037 tests green** in the hermetic gate (Norn's
+own 644 included), and no open deviation. The last three, answers that Norn's client should refuse
 and took, were fixed in Norn on that day, see [A time server that lies](#a-time-server-that-lies).
 The last one before them, Norn's NTPv4 client measuring with the second of two signed responses, was
 fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915)); an earlier one,
@@ -103,19 +103,20 @@ exactly one of them.
 ### A time server that lies
 
 A server that is broken in one way at a time says more about a client than any number of good
-ones. `EvilTimeServer`, in `src/NTSConformance.Core/Evil`, speaks NTS-KE and NTPv4, with NTS and
-without, correctly in everything but the trick it is told to play: 33 of them, from an authentic
-lie to a key exchange that never ends. Each names who could do it - the server itself, or
-somebody on the way to it - and what the RFCs ask of a client: that it must refuse the answer,
-that it should, that it takes the true time or none, or that it cannot tell.
+ones. `EvilTimeServer`, in `src/NTSConformance.Core/Evil`, speaks NTS-KE, NTPv4 and NTPv5, with NTS
+and without, correctly in everything but the trick it is told to play: 46 of them, from an
+authentic lie to a key exchange that never ends, 34 in NTPv4 and 44 in NTPv5. Each names who could
+do it - the server itself, or somebody on the way to it - and what the specifications ask of a
+client: that it must refuse the answer, that it should, that it takes the true time or none, or
+that it cannot tell.
 
 The last is the point of some: **NTS says who speaks, not that it is true.** An authentic server
 that is an hour fast is believed by every client that asks only this one, and an answer held back
 on the way moves the clock by half of the delay with every key intact (RFC 8915 §8.6). What helps
 against the first is others: chronyd outvotes one liar among three, and follows two that agree on
-the lie. Norn has no selection among servers of its own.
+the lie. So does Norn, see [Several servers](#several-servers-of-which-one-lies).
 
-`ClientAgainstTheEvilTimeServerTests` runs Norn's client against all of them, and
+`ClientAgainstTheEvilTimeServerTests` runs Norn's NTPv4 client against all of them, and
 `EvilTimeServerTests` in the interop lane chronyd and ntpd-rs. Everything a client *must* refuse,
 Norn and chronyd refuse, and Norn what a client *should* refuse as well. Where the three differ:
 
@@ -148,7 +149,42 @@ refused, and that is tested as much:
 - A client whose clock is wrong, one that starts in 1970 included, is given the right time. One that
   accepts an expired certificate knowingly, by a validator of its own, gets the time as well.
 
-NTPv5 is not covered: the server does not speak it.
+`NTPv5ClientAgainstTheEvilTimeServerTests` asks the same of Norn's NTPv5 client. Twelve of the
+tricks exist only there: a flag nobody has defined, the timestamps of another era, a Correction of
+two hours by somebody on the way, whom no authenticator stops as the devices there are meant to
+write to it. Norn sees through all 44. In the interop lane chrony-ntp5, by the author of the draft,
+takes the time of the honest server, which is the independent word on this suite's NTPv5, and
+differs from Norn in these:
+
+| Trick | | Norn | chrony-ntp5 |
+|---|---|:--:|:--:|
+| `unknown-flag`, `unrequested-interleaved`, `nak-with-time` | flags the draft has a client ignore the response for: unknown, or not set in the request (§9 step 4), and the NAK | refused | taken |
+| `unknown-timescale` | a timescale other than the one asked for (§9 step 5) | refused | taken |
+| `next-era`, `last-era` | the true time, in an era it is not | refused | true time, by its own clock's era |
+| `beyond-the-certificate` | as in NTPv4 | refused | taken |
+
+chrony-ntp5 is a prototype, and its source agrees: it reads two of the flags and never the timescale.
+What it is known to take is written down by the test and does not fail it.
+
+### Several servers, of which one lies
+
+`TimeSourceGroup` in Norn asks several servers and says what the time is by those that agree, or that
+there is none. `ClientAmongSeveralServersTests` gives it groups of evil servers. There are two rules:
+
+- `WithinMaxDeviation`, the default, is section 3.2.3 of the white paper [Secure Time
+  Synchronization](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureTimeSync/README.md):
+  the largest set of answers within a minute of one another has to be the majority. A server that is
+  an hour off is outvoted. One that is fifty seconds off is not noticed: outnumbered it does not
+  matter, and in a group of two the time is in the middle, where neither has it.
+- `WithinRootDistance`, to be asked for, is the selection of RFC 5905 §11.2.1. Every answer comes
+  with how wrong it can be, and servers contradict each other where they cannot all be right. So a
+  lie is found as soon as it is larger than the errors the servers admit, some ten milliseconds over
+  the Internet, and fifty seconds between two servers are no time instead of a wrong one. Servers with a root distance of a second or more are not counted (MAXDIST).
+
+By either rule `SetAside` names the servers that were not believed. Neither helps against a
+majority that lies, which is why the servers should be of different operators; that is a test, too.
+Against Cloudflare, PTB, Netnod and time.nl the strict rule finds one time that suits all four: they
+differ by one to five milliseconds, and each says it may be wrong by ten to eighteen.
 
 It is a command line tool as well, for clients that are not in this repository. It listens on the
 loopback address unless told otherwise:
@@ -205,7 +241,7 @@ RFC says — a row is ✅ only when a test here would fail if the behaviour regr
 | RFC | Focus | |
 |---|---|:--:|
 | 5905 §7.3 | Header layout, byte-exact: LI/VN/Mode packing, stratum, poll, signed precision, reference identifier, all four timestamps | ✅ |
-| 5905 §6 | 64-bit timestamp format: exact integer conversion down to 233 ps, the 16.16 short format, era wrap at 2036-02-07, zero as "unspecified" | ✅ |
+| 5905 §6 | 64-bit timestamp format: exact integer conversion down to 233 ps, the 16.16 short format, era wrap at 2036-02-07, zero as "unspecified"; an association that measures on across the rollover, basic and interleaved, and a request received before it and answered after | ✅ |
 | 5905 §7.3 | Server clock characteristics: stratum 1 with `LOCL`, root delay and dispersion never falsely zero, precision from the server's own measured resolution | ✅ |
 | 5905 §7.4 | Kiss-o'-Death: stratum 0 with a readable kiss code, and never in answer to a plain NTP request | ✅ |
 | 5905 §7.4, 8633 §5.4 | Acting on a kiss code: `DENY` and `RSTR` demobilize the association, every `RATE` slows the client at once and again with each further kiss, never past poll 13, `X…` and unrecognized codes change nothing — and a kiss is believed only if it echoes the request | ✅ |
@@ -731,7 +767,7 @@ src/NTSConformance.Core/                 the harness
   Fixtures/                              Norn (with an SSH listener where asked), chronyd and ntp5-exp server
                                          fixtures, chrony-ntp5 and ntp5-exp as clients, OpenSSH's sshd and ssh
                                          with the relay of NTP over SSH, certificates, DebugX capture
-  Evil/                                  an NTS server that deceives its clients, its 33 tricks, and what
+  Evil/                                  an NTS server that deceives its clients, its 46 tricks, and what
                                          a client has to make of each
   Fuzzing/                               makes nearly valid messages of valid ones, runs a property over
                                          them, and reduces the input that violates it

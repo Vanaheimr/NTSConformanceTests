@@ -5,7 +5,9 @@ using NTSConformance.Core;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Norn.NTP;
+using org.GraphDefined.Vanaheimr.Norn.Monitoring;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.TimeSync;
 
 namespace NTSInterop.PublicServers.Tests;
 
@@ -203,6 +205,48 @@ public class PublicNtsServerTests
         }
 
         Assert.That(usedCookies, Is.Unique, "each query must spend a different cookie");
+
+    }
+
+
+    /// <summary>
+    /// RFC 5905 § 11.2.1 among servers of four operators that know nothing of each other: every
+    /// one of them says how wrong it can be at most, and where all of them are honest there is a
+    /// time at which all of them are right.
+    /// </summary>
+    /// <remarks>
+    /// The other half of what <c>ClientAmongSeveralServersTests</c> asks of the same rule with
+    /// servers that lie: one that finds the liar is of no use if it takes honest servers for liars.
+    /// </remarks>
+    [Test]
+    public async Task HonestServers_AgreeWithinTheirRootDistance()
+    {
+
+        TestEnvironment.RequireNetwork();
+        TestEnvironment.RequireNtsKeReachability();
+
+        var group    = new TimeSourceGroup("public",
+                                           Servers.Select(server => new NTSServerEndpoint(DomainName.Parse(server))),
+                                           MinServers:  3,
+                                           Agreement:   TimeSourceAgreement.WithinRootDistance);
+
+        var verdict  = await group.Measure(new MeasurementEngine(new MonitoringConfig {
+                                                                     NTPTimeout    = TimeSpan.FromSeconds(10),
+                                                                     NTSKETimeout  = TimeSpan.FromSeconds(15)
+                                                                 }),
+                                           new DNSClient(SearchForIPv6DNSServers: false));
+
+        foreach (var result in verdict.Results)
+            TestContext.Out.WriteLine(result.NTP?.Success == true
+                                          ? $"{result.ServerHostname}: {result.NTP.Offset.TotalMilliseconds:0.000} ms, at most {result.NTP.RootDistanceSeconds * 1000:0.000} ms wrong"
+                                          : $"{result.ServerHostname}: {result.ErrorMessage}");
+
+        TestContext.Out.WriteLine(verdict);
+
+        if (verdict.Outcome is TimeSyncOutcome.NothingAnswered or TimeSyncOutcome.TooFewServers)
+            Assert.Ignore($"Too few of the public servers were reachable: {verdict}");
+
+        Assert.That(verdict.IsUsable, Is.True, verdict.ToString());
 
     }
 

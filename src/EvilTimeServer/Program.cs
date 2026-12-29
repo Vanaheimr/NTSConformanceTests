@@ -26,7 +26,8 @@ public static class Program
           --trust-anchor FILE  where to write the certificate authority the client has to trust
                                                                     (default evil-time-server-ca.pem)
 
-        Point nothing at it whose clock you need.
+        A client is answered in the version of NTP it asks in, 4 or 5, the latter after
+        draft-ietf-ntp-ntpv5-10. Point nothing at it whose clock you need.
         """;
 
 
@@ -154,7 +155,7 @@ public static class Program
         Output.WriteLine($"A client {Meaning(trick.Verdict)} ({trick.Reference}).");
         Output.WriteLine();
         Output.WriteLine($"NTS-KE        {address}:{server.NTSKEPort} (TCP)");
-        Output.WriteLine($"NTPv4         {address}:{server.NTPPort} (UDP){(trick.NeedsNts ? ", with NTS only" : "")}");
+        Output.WriteLine($"NTP           {address}:{server.NTPPort} (UDP), {Versions(trick)}{(trick.NeedsNts ? ", with NTS only" : "")}");
         Output.WriteLine($"Trust anchor  {Path.GetFullPath(trustAnchor)}");
         Output.WriteLine();
 
@@ -179,7 +180,7 @@ public static class Program
 
         foreach (var trick in EvilTricks.All)
         {
-            Output.WriteLine($"{trick.Name}{(trick.NeedsNts ? "  [NTS only]" : "")}");
+            Output.WriteLine($"{trick.Name}  [{Versions(trick)}{(trick.NeedsNts ? ", NTS only" : "")}]");
             Output.WriteLine($"    {trick.Description}");
             Output.WriteLine($"    A client {Meaning(trick.Verdict)} ({trick.Reference}).");
             Output.WriteLine();
@@ -187,6 +188,9 @@ public static class Program
 
     }
 
+
+    private static String Versions(EvilTrick Trick)
+        => String.Join(" and ", new[] { 4, 5 }.Where(Trick.Speaks).Select(version => $"NTPv{version}"));
 
     private static String Meaning(EvilVerdict Verdict)
 

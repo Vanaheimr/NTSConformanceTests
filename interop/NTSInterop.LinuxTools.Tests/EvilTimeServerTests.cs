@@ -128,9 +128,11 @@ public class EvilTimeServerTests
     /// </summary>
     /// <param name="Configurations">The configurations by name.</param>
     /// <param name="Beside">A command to run beside them, until the last has finished.</param>
+    /// <param name="Daemon">Which chronyd.</param>
     /// <returns>What each of them wrote.</returns>
     private Dictionary<String, String> RunChronyd(IReadOnlyDictionary<String, String>  Configurations,
-                                                  String?                              Beside = null)
+                                                  String?                              Beside = null,
+                                                  String                               Daemon = "/usr/sbin/chronyd")
     {
 
         var script = new StringBuilder($"mkdir -p {LinuxDirectory}/chrony\ncd {LinuxDirectory}/chrony\nCLIENTS=\n");
@@ -152,7 +154,7 @@ public class EvilTimeServerTests
 
                                 """);
 
-            script.Append($"/usr/sbin/chronyd -Q -t {Seconds} -u root -f {path} > {name}.log 2>&1 &\nCLIENTS=\"$CLIENTS $!\"\n");
+            script.Append($"{Daemon} -Q -t {Seconds} -u root -f {path} > {name}.log 2>&1 &\nCLIENTS=\"$CLIENTS $!\"\n");
 
         }
 
@@ -241,8 +243,8 @@ public class EvilTimeServerTests
     /// <summary>
     /// Hold what a client measured against the verdict of every trick, and write it down.
     /// </summary>
-    /// <param name="Undecided">Tricks of which the client shows a measurement, but not whether it
-    /// would go by it.</param>
+    /// <param name="Undecided">Tricks that are written down and not judged: of which the client
+    /// shows a measurement, but not whether it would go by it, or which it is known to fall for.</param>
     private static void Judge(String                                       Client,
                               IReadOnlyDictionary<String, EvilTimeServer>  Servers,
                               IReadOnlyDictionary<String, String>          Outputs,
@@ -295,7 +297,7 @@ public class EvilTimeServerTests
 
         TestEnvironment.RequireChronyWithNts();
 
-        var servers = EvilTricks.All.ToDictionary(trick => trick.Name, Start);
+        var servers = EvilTricks.Of(4).ToDictionary(trick => trick.Name, Start);
 
         try
         {
@@ -304,6 +306,51 @@ public class EvilTimeServerTests
                                                           server => ChronySource(server.Value, server.Key)));
 
             Judge("chronyd", servers, outputs, OffsetByChronyd);
+
+        }
+        finally
+        {
+            await Task.WhenAll(servers.Values.Select(server => server.DisposeAsync().AsTask()));
+        }
+
+    }
+
+    #endregion
+
+    #region ChronyNtp5_SeesThroughTheTricksOfNTPv5()
+
+    /// <summary>
+    /// What chrony-ntp5 takes, although the draft has a client ignore it: "Flags are all known and
+    /// no flag is set that was not also set in the request" (§ 9 step 4). It reads two of the
+    /// flags and does not look for others, nor for the NAK (ntp_core.c, commit 4233f42). It is a
+    /// prototype, and not for this suite to fail.
+    /// </summary>
+    private static readonly String[] FlagsNotLookedAt = [ "unknown-flag", "unrequested-interleaved", "nak-with-time" ];
+
+    /// <summary>
+    /// The same in NTPv5, by the implementation of the draft's author: the tricks NTPv5 has, after
+    /// a key exchange that agreed to it. That chrony-ntp5 takes the time of the honest server is
+    /// the independent word on whether this suite's NTPv5 is right in all but the trick.
+    /// </summary>
+    [Test]
+    public async Task ChronyNtp5_SeesThroughTheTricksOfNTPv5()
+    {
+
+        TestEnvironment.RequireChronyNtp5();
+
+        var servers = EvilTricks.Of(5).ToDictionary(trick => trick.Name, Start);
+
+        try
+        {
+
+            var outputs = RunChronyd(servers.ToDictionary(server => server.Key,
+                                                          server => ChronySource(server.Value, server.Key)),
+                                     Daemon: TestEnvironment.ChronyNtp5Daemon);
+
+            Judge("chrony-ntp5", servers, outputs, OffsetByChronyd, FlagsNotLookedAt);
+
+            foreach (var (name, server) in servers)
+                Assert.That(server.Observations, Has.None.Contains("in NTPv4"), $"chrony-ntp5 asked '{name}' in NTPv4");
 
         }
         finally
@@ -332,7 +379,7 @@ public class EvilTimeServerTests
 
         TestEnvironment.RequireNtpdRs();
 
-        var servers = EvilTricks.All.ToDictionary(trick => trick.Name, Start);
+        var servers = EvilTricks.Of(4).ToDictionary(trick => trick.Name, Start);
 
         try
         {
