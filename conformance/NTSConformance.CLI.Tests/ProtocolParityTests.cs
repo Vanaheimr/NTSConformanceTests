@@ -407,6 +407,115 @@ namespace NTSConformance.CLI.Tests
 
         }
 
+        [Test]
+        public void Serve_WithRoughtimeKeys_PersistsAndReloadsStableIdentityAcrossRestarts()
+        {
+
+            static IPPort FreeUdpAndTcpPort()
+            {
+                for (var attempt = 0; attempt < 20; attempt++)
+                {
+                    using var tcp = FreePort.ReserveTcp();
+                    try
+                    {
+                        using var udp = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, tcp.Port.ToUInt16()));
+                        return tcp.Port;
+                    }
+                    catch (System.Net.Sockets.SocketException)
+                    {
+                        // Retry if the TCP-free port is reserved/in-use on UDP.
+                    }
+                }
+                throw new InvalidOperationException("Could not find a loopback port free on both TCP and UDP.");
+            }
+
+            var keysFile = Path.Combine(Path.GetTempPath(), $"norn-serve-rtkeys-{Guid.NewGuid():N}.json");
+
+            try
+            {
+
+                IPPort ntpPort1, kePort1;
+                using (var tcpKe = FreePort.ReserveTcp())
+                using (var udp   = FreePort.ReserveUdp())
+                {
+                    kePort1  = tcpKe.Port;
+                    ntpPort1 = udp.Port;
+                }
+                var rtPort1 = FreeUdpAndTcpPort();
+
+                String firstEd25519Key;
+                String firstEd448Key;
+
+                using (var srv1 = Norn.Start([ "serve",
+                                               "--listen",           "127.0.0.1",
+                                               "--port",             ntpPort1.ToString(),
+                                               "--ke-port",          kePort1.ToString(),
+                                               "--roughtime-port",   rtPort1.ToString(),
+                                               "--roughtime-keys",   keysFile,
+                                               "--roughtime-suites", "ed25519,ed448" ]))
+                {
+                    Assert.That(srv1.WaitForOutput("Ctrl-C to stop."), Is.True, $"serve #1 did not start:\n{srv1.Snapshot}");
+                    Assert.That(File.Exists(keysFile), Is.True, "First start must create the persistent Roughtime key file.");
+
+                    var keys1 = RoughtimeKeyStore.Load(keysFile);
+                    Assert.That(keys1.Count, Is.EqualTo(2));
+                    firstEd25519Key = keys1[0].PublicKeyBase64;
+                    firstEd448Key   = keys1[1].PublicKeyBase64;
+
+                    // Private key bytes must NEVER appear on stdout/stderr.
+                    Assert.That(srv1.Snapshot, Does.Not.Contain(Convert.ToBase64String(keys1[0].PrivateKey)));
+                    Assert.That(srv1.Snapshot, Does.Not.Contain(Convert.ToBase64String(keys1[1].PrivateKey)));
+
+                    var q1 = Norn.Run([ "roughtime", "127.0.0.1",
+                                        "--port",       rtPort1.ToString(),
+                                        "--public-key", firstEd448Key,
+                                        "--suite",      "ed448",
+                                        "--tcp", "--json" ]);
+                    Assert.That(q1.ExitCode, Is.Zero, q1.Transcript);
+                }
+
+                IPPort ntpPort2, kePort2;
+                using (var tcpKe = FreePort.ReserveTcp())
+                using (var udp   = FreePort.ReserveUdp())
+                {
+                    kePort2  = tcpKe.Port;
+                    ntpPort2 = udp.Port;
+                }
+                var rtPort2 = FreeUdpAndTcpPort();
+
+                using (var srv2 = Norn.Start([ "serve",
+                                               "--listen",           "127.0.0.1",
+                                               "--port",             ntpPort2.ToString(),
+                                               "--ke-port",          kePort2.ToString(),
+                                               "--roughtime-port",   rtPort2.ToString(),
+                                               "--roughtime-keys",   keysFile ]))
+                {
+                    Assert.That(srv2.WaitForOutput("Ctrl-C to stop."), Is.True, $"serve #2 did not start:\n{srv2.Snapshot}");
+                    Assert.That(srv2.Snapshot, Does.Contain("loaded from"));
+
+                    var q2 = Norn.Run([ "roughtime", "127.0.0.1",
+                                        "--port",       rtPort2.ToString(),
+                                        "--public-key", firstEd25519Key,
+                                        "--suite",      "ed25519",
+                                        "--udp", "--json" ]);
+                    Assert.That(q2.ExitCode, Is.Zero, q2.Transcript);
+
+                    var q3 = Norn.Run([ "roughtime", "127.0.0.1",
+                                        "--port",       rtPort2.ToString(),
+                                        "--public-key", firstEd448Key,
+                                        "--suite",      "ed448",
+                                        "--tcp", "--json" ]);
+                    Assert.That(q3.ExitCode, Is.Zero, q3.Transcript);
+                }
+
+            }
+            finally
+            {
+                try { File.Delete(keysFile); } catch { }
+            }
+
+        }
+
         #endregion
 
     }
