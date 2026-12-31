@@ -8,7 +8,10 @@ and `evil-time-server`. The tests, and what they found, are in the [README](READ
 The first release.
 
 - `norn`: a client and server of NTP with Network Time Security (RFC 8915) on the command line, with
-  `query`, `ke` and `serve`.
+  `query` (NTS, plain NTP, NTP over TLS, NTP over SSH, NTS-KE over SSH, NTPv5, `--negotiate`,
+  `--signed`), `group` (`TimeSourceGroup` consensus), `ke` (over TLS or SSH, with optional NTPv5)
+  and `serve` (including NTPv5, NTP over TLS, signed responses, systemd socket activation and
+  `sd_notify` readiness/status/watchdog).
 - `nts-server-report`: examines an NTS server, whoever runs it, and says what of RFC 8915 it does, as
   text, Markdown and JSON. Some fifteen requests, none of them made to do harm.
 - `nts-load-test`: how many requests an NTS server of your own answers, and how long they take. It

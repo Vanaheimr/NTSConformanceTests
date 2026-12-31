@@ -57,6 +57,7 @@ namespace NTSConformance.CLI.Tests
         /// has picked the least useful of the two things it could say.
         /// </remarks>
         [TestCase("query")]
+        [TestCase("group")]
         [TestCase("ke")]
         [TestCase("serve")]
         public void EachCommandHasItsOwnHelp(String Command)
@@ -133,6 +134,14 @@ namespace NTSConformance.CLI.Tests
         [TestCase("serve|--deny|all|--allow|10.0.0.0/8,10.1.0.0/16", TestName = "UsageErrorsAreTwo(allowing inside an allowed network)")]
         [TestCase("serve|--deny|10.1.2.3/8",                  TestName = "UsageErrorsAreTwo(a network with bits beyond its prefix)")]
         [TestCase("serve|--deny|time.example.com",            TestName = "UsageErrorsAreTwo(a name for a network)")]
+        [TestCase("query|--plain|--tls|localhost",            TestName = "UsageErrorsAreTwo(plain and tls contradict)")]
+        [TestCase("query|--ntpv5|--negotiate|--plain|localhost", TestName = "UsageErrorsAreTwo(ntpv5 and negotiate contradict)")]
+        [TestCase("query|--signed|--plain|localhost",         TestName = "UsageErrorsAreTwo(signed requires NTS)")]
+        [TestCase("query|--ssh|localhost",                    TestName = "UsageErrorsAreTwo(ssh requires host key pin or insecure)")]
+        [TestCase("ke|--ssh|localhost",                       TestName = "UsageErrorsAreTwo(ke ssh requires host key pin or insecure)")]
+        [TestCase("group",                                    TestName = "UsageErrorsAreTwo(group without hosts)")]
+        [TestCase("group|--signed|--plain|localhost",         TestName = "UsageErrorsAreTwo(group signed with plain)")]
+        [TestCase("serve|--signing-key-id|2",                 TestName = "UsageErrorsAreTwo(signing-key-id without signing-key)")]
         public void UsageErrorsAreTwo(String CommandLine)
         {
 
