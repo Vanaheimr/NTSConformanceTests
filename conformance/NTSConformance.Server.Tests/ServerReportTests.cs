@@ -5,11 +5,14 @@ using System.Text.Json;
 
 using NUnit.Framework;
 
+using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Norn.NTPv5;
+using org.GraphDefined.Vanaheimr.Norn.Roughtime;
 
 using NTSConformance.Core;
 using NTSConformance.Core.Evil;
 using NTSConformance.Core.Fixtures;
+using NTSConformance.Core.RawRoughtime;
 using NTSConformance.Core.Report;
 
 namespace NTSConformance.Server.Tests
@@ -232,6 +235,117 @@ namespace NTSConformance.Server.Tests
             finally
             {
                 directory.Delete(recursive: true);
+            }
+
+        }
+
+        #endregion
+
+        #region Roughtime checks in nts-server-report (RFC 10049)
+
+        [Test]
+        public async Task NornRoughtimeServer_ConformsInRoughtimeOnlyMode_ForEd25519Udp_AndMLDsa65Tcp()
+        {
+
+            var ed25519 = RoughtimeSuites.Ed25519.GenerateKeyPair();
+            var mldsa65 = RoughtimeSuites.MLDsa65.GenerateKeyPair();
+
+            await using var server = new RoughtimeServer(
+                                         RootKeys:       [ ed25519, mldsa65 ],
+                                         Port:           IPPort.Zero,
+                                         ListenAddress:  IPAddress.Loopback,
+                                         EnableUdp:      true,
+                                         EnableTcp:      true
+                                     );
+            await server.StartAsync();
+
+            var directory = Directory.CreateTempSubdirectory("nts-report-rt-");
+            try
+            {
+                var jsonPath = Path.Combine(directory.FullName, "rt.json");
+                var mdPath   = Path.Combine(directory.FullName, "rt.md");
+
+                // 1. Ed25519 over UDP (includes § 9.7 short-UDP amplification guard check).
+                var udpOut = new StringWriter();
+                var udpErr = new StringWriter();
+                var udpRc  = await NTSServerReportCLI.Program.Run(
+                                 [ "127.0.0.1",
+                                   "--roughtime-only",
+                                   "--roughtime-port",   server.UdpPort!.Value.ToString(),
+                                   "--roughtime-pubkey", ed25519.PublicKeyBase64,
+                                   "--pause", "0",
+                                   "--timeout", "1",
+                                   "--json", jsonPath,
+                                   "--markdown", mdPath ],
+                                 udpOut, udpErr, CancellationToken.None
+                             );
+
+                Assert.That(udpRc, Is.Zero, $"UDP Roughtime report failed:\n{udpOut}\n{udpErr}");
+                Assert.That(udpOut.ToString(), Does.Contain("Roughtime (RFC 10049)"));
+
+                using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(jsonPath));
+                Assert.That(doc.RootElement.GetProperty("conforms").GetBoolean(), Is.True);
+                Assert.That(await File.ReadAllTextAsync(mdPath), Does.Contain("## Roughtime (RFC 10049)"));
+
+                // 2. ML-DSA-65 over TCP (auto-TCP for PQC suite).
+                var pqcOut = new StringWriter();
+                var pqcErr = new StringWriter();
+                var pqcRc  = await NTSServerReportCLI.Program.Run(
+                                 [ "127.0.0.1",
+                                   "--roughtime-only",
+                                   "--roughtime-port",   server.TcpPort!.Value.ToString(),
+                                   "--roughtime-suite",  "ml-dsa-65",
+                                   "--roughtime-pubkey", mldsa65.PublicKeyBase64,
+                                   "--pause", "0",
+                                   "--timeout", "5" ],
+                                 pqcOut, pqcErr, CancellationToken.None
+                             );
+
+                Assert.That(pqcRc, Is.Zero, $"ML-DSA-65 TCP Roughtime report failed:\n{pqcOut}\n{pqcErr}");
+            }
+            finally
+            {
+                directory.Delete(recursive: true);
+            }
+
+        }
+
+        [Test]
+        public async Task EvilRoughtimeServer_FailsReportOnProtocolFault_AndFlagsClockLie()
+        {
+
+            // 1. RADI=0 MUST violate RFC 10049 § 5.2.5.
+            await using (var faulty = new EvilRoughtimeServer(EvilRoughtimeTricks.Find("radius-zero")!))
+            {
+                var report = await new NtsServerExaminer("127.0.0.1") {
+                                       RoughtimePublicKey = faulty.PublicKey,
+                                       RoughtimePort      = faulty.UdpPort!.Value.ToUInt16(),
+                                       RoughtimeOnly      = true,
+                                       Brief              = true,
+                                       Pause              = TimeSpan.Zero,
+                                       Timeout            = TimeSpan.FromSeconds(5)
+                                   }.Examine();
+
+                Assert.That(report.Conforms, Is.False);
+                Assert.That(report.Of(ReportOutcome.Failed, ReportLevel.Must).Select(f => f.Id),
+                            Does.Contain("roughtime-srep"));
+            }
+
+            // 2. Signed +1h lie passes cryptography but flags roughtime-clock (Should).
+            await using (var liar = new EvilRoughtimeServer(EvilRoughtimeTricks.Find("lie-ahead-1h")!))
+            {
+                var report = await new NtsServerExaminer("127.0.0.1") {
+                                       RoughtimePublicKey = liar.PublicKey,
+                                       RoughtimePort      = liar.UdpPort!.Value.ToUInt16(),
+                                       RoughtimeOnly      = true,
+                                       Brief              = true,
+                                       Pause              = TimeSpan.Zero,
+                                       Timeout            = TimeSpan.FromSeconds(5)
+                                   }.Examine();
+
+                Assert.That(report.Of(ReportOutcome.Failed, ReportLevel.Must), Is.Empty);
+                Assert.That(report.Of(ReportOutcome.Failed, ReportLevel.Should).Select(f => f.Id),
+                            Does.Contain("roughtime-clock"));
             }
 
         }

@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using NTSConformance.Core.RawRoughtime;
 using NTSConformance.Core.Report;
 
 namespace NTSServerReportCLI
@@ -19,13 +20,19 @@ namespace NTSServerReportCLI
               nts-server-report HOST[:PORT] [options]    PORT is that of the key exchange, 4460 by default
 
             Options:
-              --trust-anchor FILE  the certificate authority to trust, as PEM  (default those of this machine)
-              --markdown FILE      write the report as Markdown
-              --json FILE          write the report as JSON
-              --brief              one key exchange and two time requests, as any client: leaves out
-                                   what the server has to refuse
-              --pause SECONDS      how long to wait between two requests       (default 2)
-              --timeout SECONDS    how long to wait for an answer              (default 10)
+              --trust-anchor FILE       the certificate authority to trust, as PEM  (default those of this machine)
+              --markdown FILE           write the report as Markdown
+              --json FILE               write the report as JSON
+              --brief                   one key exchange and two time requests, as any client: leaves out
+                                        what the server has to refuse
+              --roughtime-pubkey B64    also examine RFC 10049 Roughtime on the host (pinned root public key)
+              --roughtime-port PORT     Roughtime port                              (default 5319)
+              --roughtime-suite NAME    Roughtime suite                             (default ed25519; also ed448,
+                                        ml-dsa-44/65/87, ed25519+ml-dsa-65, ed448+ml-dsa-87, slh-dsa-sha2-128s)
+              --roughtime-tcp           query Roughtime over TCP instead of UDP     (automatic for PQC suites)
+              --roughtime-only          examine Roughtime only, skipping NTS-KE and NTP
+              --pause SECONDS           how long to wait between two requests       (default 2)
+              --timeout SECONDS         how long to wait for an answer              (default 10)
 
             It sends some fifteen requests, none of them made to do harm. Even so, ask before you
             examine a server that is not yours more than now and then.
@@ -68,13 +75,18 @@ namespace NTSServerReportCLI
 
             #region Arguments
 
-            String?  server       = null;
-            String?  trustAnchor  = null;
-            String?  markdown     = null;
-            String?  json         = null;
-            var      pause        = 2.0;
-            var      timeout      = 10.0;
-            var      brief        = false;
+            String?  server            = null;
+            String?  trustAnchor       = null;
+            String?  markdown          = null;
+            String?  json              = null;
+            String?  roughtimePubKey   = null;
+            UInt16   roughtimePort     = 5319;
+            UInt32   roughtimeVersion  = RawRoughtimeConstants.VerV1_Ed25519;
+            var      roughtimeTcp      = false;
+            var      roughtimeOnly     = false;
+            var      pause             = 2.0;
+            var      timeout           = 10.0;
+            var      brief             = false;
 
             Int32 Fail(String what)
             {
@@ -115,6 +127,18 @@ namespace NTSServerReportCLI
                     continue;
                 }
 
+                if (option == "--roughtime-tcp")
+                {
+                    roughtimeTcp = true;
+                    continue;
+                }
+
+                if (option == "--roughtime-only")
+                {
+                    roughtimeOnly = true;
+                    continue;
+                }
+
                 if (++i == Arguments.Length)
                     return Fail($"'{option}' is unknown, or misses its value.");
 
@@ -123,9 +147,20 @@ namespace NTSServerReportCLI
                 switch (option)
                 {
 
-                    case "--trust-anchor":  trustAnchor  = value;  break;
-                    case "--markdown":      markdown     = value;  break;
-                    case "--json":          json         = value;  break;
+                    case "--trust-anchor":     trustAnchor     = value;  break;
+                    case "--markdown":         markdown        = value;  break;
+                    case "--json":             json            = value;  break;
+                    case "--roughtime-pubkey": roughtimePubKey = value;  break;
+
+                    case "--roughtime-port":
+                        if (!UInt16.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out roughtimePort) || roughtimePort == 0)
+                            return Fail($"'{value}' is no port.");
+                        break;
+
+                    case "--roughtime-suite":
+                        if (!RawRoughtimeConstants.TryParseSuiteName(value, out roughtimeVersion))
+                            return Fail($"'{value}' is no known Roughtime suite.");
+                        break;
 
                     case "--pause":
                         if (!Seconds(value, out pause))
@@ -187,14 +222,39 @@ namespace NTSServerReportCLI
                 }
             }
 
+            if (roughtimeOnly && roughtimePubKey is null)
+                return Fail("--roughtime-only requires --roughtime-pubkey BASE64.");
+
+            Byte[]? roughtimeKeyBytes = null;
+            if (roughtimePubKey is not null)
+            {
+                try
+                {
+                    roughtimeKeyBytes = Convert.FromBase64String(roughtimePubKey);
+                }
+                catch (FormatException)
+                {
+                    return Fail($"--roughtime-pubkey is not valid base64.");
+                }
+
+                var (expectedPkSize, _) = RawRoughtimeCrypto.SizesFor(roughtimeVersion);
+                if (roughtimeKeyBytes.Length != expectedPkSize)
+                    return Fail($"--roughtime-pubkey is {roughtimeKeyBytes.Length} octets; suite {RawRoughtimeConstants.SuiteNameFor(roughtimeVersion)} requires {expectedPkSize}.");
+            }
+
             #endregion
 
             var report = await new NtsServerExaminer(server, port) {
-                                   TrustAnchorPem  = trustAnchorPem,
-                                   Pause           = TimeSpan.FromSeconds(pause),
-                                   Timeout         = TimeSpan.FromSeconds(timeout),
-                                   Brief           = brief,
-                                   Observer        = what => Errors.WriteLine($"  asking: {what}")
+                                   TrustAnchorPem      = trustAnchorPem,
+                                   Pause               = TimeSpan.FromSeconds(pause),
+                                   Timeout             = TimeSpan.FromSeconds(timeout),
+                                   Brief               = brief,
+                                   RoughtimePublicKey  = roughtimeKeyBytes,
+                                   RoughtimePort       = roughtimePort,
+                                   RoughtimeVersion    = roughtimeVersion,
+                                   RoughtimeUseTcp     = roughtimeTcp,
+                                   RoughtimeOnly       = roughtimeOnly,
+                                   Observer            = what => Errors.WriteLine($"  asking: {what}")
                                }.Examine(CancellationToken);
 
             #region The report

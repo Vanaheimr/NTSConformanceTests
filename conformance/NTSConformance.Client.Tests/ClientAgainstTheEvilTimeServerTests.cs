@@ -5,11 +5,13 @@ using NUnit.Framework;
 
 using NTSConformance.Core;
 using NTSConformance.Core.Evil;
+using NTSConformance.Core.RawRoughtime;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.Roughtime;
 
 namespace NTSConformance.Client.Tests
 {
@@ -578,6 +580,101 @@ namespace NTSConformance.Client.Tests
             }
 
             Assert.That(output.ToString(), Does.Contain("1 key exchange(s), 1 time request(s) answered"));
+
+        }
+
+        [Test]
+        public async Task RoughtimeCommandLine_ListsTricks_StartsLiar_AndFeedsMalfeasanceProof()
+        {
+
+            // 1. --list-roughtime must enumerate every Roughtime trick.
+            var listOut = new StringWriter();
+            Assert.That(await EvilTimeServerCLI.Program.Run([ "--list-roughtime" ], listOut, listOut, CancellationToken.None), Is.Zero);
+            foreach (var trick in EvilRoughtimeTricks.All)
+                Assert.That(listOut.ToString(), Does.Contain(trick.Name));
+
+            // 2. Start standalone evil Roughtime liar (Ed448, +1h) and write server JSON.
+            var serverJsonPath = Path.Combine(Path.GetTempPath(), $"evil-rt-{Guid.NewGuid():N}.json");
+            var output         = new SharedWriter();
+            using var cts      = new CancellationTokenSource();
+
+            var runTask = EvilTimeServerCLI.Program.Run(
+                              [ "--roughtime-trick",       "lie-ahead-1h",
+                                "--roughtime-port",        "0",
+                                "--roughtime-suite",       "ed448",
+                                "--roughtime-server-json", serverJsonPath ],
+                              output, output, cts.Token
+                          );
+
+            try
+            {
+                Assert.That(() => output.ToString(), Does.Contain("Server JSON").After(20000, 50));
+                Assert.That(File.Exists(serverJsonPath), Is.True);
+
+                Assert.That(RoughtimeServerEndpoint.TryParseServerList(await File.ReadAllTextAsync(serverJsonPath), out var evilEndpoints, out var parseErr),
+                            Is.True, parseErr);
+
+                // Chain [honest1 -> evil liar -> honest2] and confirm malfeasance proof verifies!
+                await using var honest1 = new EvilRoughtimeServer(EvilRoughtimeTricks.Find("honest")!);
+                await using var honest2 = new EvilRoughtimeServer(EvilRoughtimeTricks.Find("honest")!);
+
+                var chainEndpoints = new[]
+                {
+                    new RoughtimeServerEndpoint("h1", RoughtimeSuites.Ed25519, honest1.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", honest1.UdpPort!.Value) ]),
+                    evilEndpoints![0],
+                    new RoughtimeServerEndpoint("h2", RoughtimeSuites.Ed25519, honest2.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", honest2.UdpPort!.Value) ])
+                };
+
+                var chain = await new RoughtimeClient(Timeout: TimeSpan.FromSeconds(5))
+                                      .QueryChainAsync(chainEndpoints, RepeatTwice: false, MinimumResponses: 3);
+
+                Assert.That(chain.Success, Is.False);
+                Assert.That(chain.MalfeasanceDetected, Is.True);
+                Assert.That(chain.MalfeasanceReport, Is.Not.Null);
+                Assert.That(chain.MalfeasanceReport!.Verify(out var summary), Is.True, summary);
+            }
+            finally
+            {
+                await cts.CancelAsync();
+                Assert.That(await runTask, Is.Zero);
+                try { File.Delete(serverJsonPath); } catch { }
+            }
+
+            Assert.That(output.ToString(), Does.Contain("Roughtime request(s) answered"));
+
+        }
+
+        [Test]
+        public async Task NornRoughtimeClient_MatchesVerdictOfEveryEvilRoughtimeTrick()
+        {
+
+            var client = new RoughtimeClient(Timeout: TimeSpan.FromSeconds(5));
+
+            foreach (var trick in EvilRoughtimeTricks.All)
+            {
+                var versionId = trick.Fault == RoughtimeFault.NonZeroAlignmentPadByte
+                                    ? RawRoughtimeConstants.VerEd448
+                                    : RawRoughtimeConstants.VerV1_Ed25519;
+                var suite     = versionId == RawRoughtimeConstants.VerEd448
+                                    ? RoughtimeSuites.Ed448
+                                    : RoughtimeSuites.Ed25519;
+
+                await using var srv = new EvilRoughtimeServer(trick, VersionId: versionId);
+
+                var endpoint = new RoughtimeServerEndpoint(
+                                   trick.Name,
+                                   suite,
+                                   srv.PublicKey,
+                                   [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", srv.UdpPort!.Value) ]
+                               );
+
+                var res = await client.QuerySingleAsync(endpoint);
+
+                if (trick.Verdict == EvilVerdict.MustRefuse)
+                    Assert.That(res.Success, Is.False, $"Norn MUST refuse Roughtime trick '{trick.Name}' ({trick.Reference}).");
+                else
+                    Assert.That(res.Success, Is.True, $"Norn should accept cryptographically valid Roughtime trick '{trick.Name}': {res.ErrorMessage}");
+            }
 
         }
 

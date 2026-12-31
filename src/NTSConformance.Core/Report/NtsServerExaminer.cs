@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Security;
@@ -9,6 +10,7 @@ using System.Security.Cryptography.X509Certificates;
 using NTSConformance.Core.RawNtp;
 using NTSConformance.Core.RawNtpV5;
 using NTSConformance.Core.RawNtsKe;
+using NTSConformance.Core.RawRoughtime;
 
 namespace NTSConformance.Core.Report
 {
@@ -40,6 +42,7 @@ namespace NTSConformance.Core.Report
         private const String Time         = "Time under NTS";
         private const String Refusals     = "What the server refuses";
         private const String Others       = "Beyond NTS for NTPv4";
+        private const String Roughtime    = "Roughtime (RFC 10049)";
 
         /// <summary>
         /// A record type and protocol of nobody, from the ranges for private or experimental use.
@@ -68,7 +71,35 @@ namespace NTSConformance.Core.Report
         /// Whether to leave out what the server has to refuse and what lies beyond NTS for NTPv4: then
         /// it is asked for one key exchange and twice for the time, as by any client.
         /// </summary>
-        public Boolean          Brief           { get; init; }
+        public Boolean          Brief               { get; init; }
+
+        /// <summary>
+        /// Optional pinned long-term public key of an RFC 10049 Roughtime service on the same host.
+        /// When set, the examiner also runs a gentle RFC 10049 compliance check (1 valid request, plus
+        /// 1 short UDP amplification guard probe when using UDP and <see cref="Brief"/> is false).
+        /// </summary>
+        public Byte[]?          RoughtimePublicKey  { get; init; }
+
+        /// <summary>
+        /// Port of the Roughtime service (default: IANA port 5319, RFC 10049 § 12.1).
+        /// </summary>
+        public UInt16           RoughtimePort       { get; init; } = 5319;
+
+        /// <summary>
+        /// Roughtime version / signature suite ID (default: <c>0x00000001</c>, RFC 10049 v1 Ed25519).
+        /// </summary>
+        public UInt32           RoughtimeVersion    { get; init; } = RawRoughtimeConstants.VerV1_Ed25519;
+
+        /// <summary>
+        /// Whether to query Roughtime over TCP instead of UDP (automatically enabled for PQC suites).
+        /// </summary>
+        public Boolean          RoughtimeUseTcp     { get; init; }
+
+        /// <summary>
+        /// Whether to examine only RFC 10049 Roughtime and skip NTS-KE / NTP checks (requires
+        /// <see cref="RoughtimePublicKey"/>).
+        /// </summary>
+        public Boolean          RoughtimeOnly       { get; init; }
 
         /// <summary>
         /// Is told what is being asked, as it is.
@@ -205,6 +236,13 @@ namespace NTSConformance.Core.Report
                 return new NtsServerReport($"{Host}:{Port}", examinedAt, facts, findings);
             }
 
+            if (RoughtimeOnly)
+            {
+                facts["Address"] = $"{address}, Roughtime port {RoughtimePort}";
+                await ExamineRoughtime(CancellationToken);
+                return new NtsServerReport($"{Host}:{RoughtimePort}", examinedAt, facts, findings);
+            }
+
             facts["Address"] = $"{address}, TCP port {Port}";
 
             #endregion
@@ -223,6 +261,9 @@ namespace NTSConformance.Core.Report
                 }
 
             }
+
+            if (RoughtimePublicKey is not null)
+                await ExamineRoughtime(CancellationToken);
 
             return new NtsServerReport($"{Host}:{Port}", examinedAt, facts, findings);
 
@@ -849,6 +890,310 @@ namespace NTSConformance.Core.Report
                   error);
 
             #endregion
+
+        }
+
+        #endregion
+
+        #region (private) ExamineRoughtime()
+
+        /// <summary>
+        /// Gentle RFC 10049 Roughtime compliance check using <see cref="RawRoughtimeWire"/> and
+        /// <see cref="RawRoughtimeCrypto"/> (sharing zero protocol code with Norn).
+        /// Sends one valid request (padded to &gt;= 1024 B over UDP) and, in non-brief UDP mode,
+        /// one short unpadded request to verify the § 9.7 amplification guard.
+        /// </summary>
+        private async Task ExamineRoughtime(CancellationToken CancellationToken)
+        {
+
+            if (RoughtimePublicKey is null)
+            {
+                Check("roughtime-key", Roughtime, "RFC 10049 § 8.3", ReportLevel.Must,
+                      "A pinned long-term server public key is required to verify Roughtime responses.",
+                      null, "no --roughtime-pubkey provided");
+                return;
+            }
+
+            var suiteName            = RawRoughtimeConstants.SuiteNameFor(RoughtimeVersion);
+            var (pkSize, sigSize)    = RawRoughtimeCrypto.SizesFor(RoughtimeVersion);
+            var useTcp               = RoughtimeUseTcp || RawRoughtimeConstants.IsPostQuantum(RoughtimeVersion);
+            var transportLabel       = useTcp ? "TCP" : "UDP";
+
+            if (RoughtimePublicKey.Length != pkSize)
+            {
+                Check("roughtime-key", Roughtime, "RFC 10049 § 8.3", ReportLevel.Must,
+                      $"Pinned public key matches suite {suiteName} ({pkSize} octets).",
+                      null, $"given {RoughtimePublicKey.Length} octets");
+                return;
+            }
+
+            var nonce   = RandomNumberGenerator.GetBytes(RawRoughtimeConstants.NonceSize);
+            var srvId   = RawRoughtimeCrypto.ServerId(RoughtimePublicKey);
+            var baseMsg = RawRoughtimeWire.EncodeMessage([
+                              (RawRoughtimeConstants.TagVER,  RawRoughtimeWire.UInt32ListLe(RoughtimeVersion)),
+                              (RawRoughtimeConstants.TagSRV,  srvId),
+                              (RawRoughtimeConstants.TagNONC, nonce),
+                              (RawRoughtimeConstants.TagTYPE, RawRoughtimeWire.UInt32Le(0U))
+                          ]);
+
+            Byte[] reqMsg = baseMsg;
+            if (!useTcp)
+            {
+                var padLen = Math.Max(0, RawRoughtimeConstants.MinUdpMessageBytes - baseMsg.Length - 8);
+                padLen     = (padLen + 3) & ~3;
+                reqMsg     = RawRoughtimeWire.EncodeMessage([
+                                 (RawRoughtimeConstants.TagVER,  RawRoughtimeWire.UInt32ListLe(RoughtimeVersion)),
+                                 (RawRoughtimeConstants.TagSRV,  srvId),
+                                 (RawRoughtimeConstants.TagNONC, nonce),
+                                 (RawRoughtimeConstants.TagTYPE, RawRoughtimeWire.UInt32Le(0U)),
+                                 (RawRoughtimeConstants.TagZZZZ, new Byte[padLen])
+                             ]);
+            }
+
+            var reqPacket = RawRoughtimeWire.WrapPacket(reqMsg);
+
+            await Wait($"Roughtime ({suiteName} over {transportLabel} port {RoughtimePort})", CancellationToken);
+
+            Byte[]?  respPacket = null;
+            TimeSpan elapsed    = TimeSpan.Zero;
+            String?  netError   = null;
+
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                respPacket = useTcp
+                                 ? await RawRoughtimeWire.ExchangeTcpAsync(address, RoughtimePort, reqPacket, Timeout, CancellationToken)
+                                 : await RawRoughtimeWire.ExchangeUdpAsync(address, RoughtimePort, reqPacket, Timeout, CancellationToken);
+                elapsed    = Stopwatch.GetElapsedTime(started);
+            }
+            catch (Exception e) when (e is SocketException or IOException or OperationCanceledException && !CancellationToken.IsCancellationRequested)
+            {
+                netError = e.Message;
+            }
+
+            Check("roughtime-reachable", Roughtime, "RFC 10049 § 5", ReportLevel.Must,
+                  $"Roughtime server answers on {transportLabel} port {RoughtimePort} ({suiteName}).",
+                  respPacket is not null ? true : null,
+                  respPacket is not null ? $"{respPacket.Length} octets in {elapsed.TotalMilliseconds:0.1} ms" : $"no answer: {netError}");
+
+            if (respPacket is null)
+                return;
+
+            if (!useTcp)
+            {
+                Check("roughtime-udp-size", Roughtime, "RFC 10049 § 9.7", ReportLevel.Must,
+                      "UDP response is no larger than the request (no amplification).",
+                      respPacket.Length <= reqPacket.Length,
+                      $"{respPacket.Length} octets to {reqPacket.Length}");
+            }
+
+            var framedOk = RawRoughtimeWire.TryUnwrapPacket(respPacket, out var respBody, out var unwrapErr) &&
+                           RawRoughtimeWire.TryParseMessage(respBody, out var top, out unwrapErr);
+
+            Check("roughtime-framing", Roughtime, "RFC 10049 § 4, § 5", ReportLevel.Must,
+                  "Response has valid ROUGHTIM packet header and strictly ascending 4-byte-aligned tags.",
+                  framedOk, framedOk ? null : unwrapErr);
+
+            if (!framedOk)
+                return;
+
+            // Parse top-level fields.
+            RawRoughtimeWire.TryParseMessage(respBody, out top, out _);
+
+            var typeOk = top.TryGetValue(RawRoughtimeConstants.TagTYPE, out var typeBytes) &&
+                         typeBytes.Length == 4 &&
+                         BinaryPrimitives.ReadUInt32LittleEndian(typeBytes) == 1U;
+            var noncOk = top.TryGetValue(RawRoughtimeConstants.TagNONC, out var echoedNonc) &&
+                         echoedNonc.AsSpan().SequenceEqual(nonce);
+
+            Check("roughtime-type-nonc", Roughtime, "RFC 10049 § 5.2.2, § 5.2.3", ReportLevel.Must,
+                  "Response carries TYPE=1 and echoes the request NONC.",
+                  typeOk && noncOk,
+                  !typeOk ? "TYPE is missing or != 1" : !noncOk ? "NONC mismatch" : null);
+
+            // Parse nested SREP and CERT/DELE.
+            var hasSrep = top.TryGetValue(RawRoughtimeConstants.TagSREP, out var srepRaw) &&
+                          RawRoughtimeWire.TryParseMessage(srepRaw, out var srep, out _);
+
+            UInt32  ver  = 0;
+            UInt32  radi = 0;
+            UInt64  midp = 0;
+            Byte[]? root = null;
+            Boolean srepOk = false;
+            String? srepDetail = null;
+
+            if (hasSrep && RawRoughtimeWire.TryParseMessage(srepRaw!, out srep, out _))
+            {
+                var hasVer  = srep.TryGetValue(RawRoughtimeConstants.TagVER,  out var verBytes)  && verBytes.Length == 4;
+                var hasRadi = srep.TryGetValue(RawRoughtimeConstants.TagRADI, out var radiBytes) && radiBytes.Length == 4;
+                var hasMidp = srep.TryGetValue(RawRoughtimeConstants.TagMIDP, out var midpBytes) && midpBytes.Length == 8;
+                var hasRoot = srep.TryGetValue(RawRoughtimeConstants.TagROOT, out root)          && root.Length == RawRoughtimeConstants.HashSize;
+                var hasVers = srep.TryGetValue(RawRoughtimeConstants.TagVERS, out var versBytes) && versBytes.Length >= 4 && (versBytes.Length & 3) == 0;
+
+                if (hasVer)  ver  = BinaryPrimitives.ReadUInt32LittleEndian(verBytes!);
+                if (hasRadi) radi = BinaryPrimitives.ReadUInt32LittleEndian(radiBytes!);
+                if (hasMidp) midp = BinaryPrimitives.ReadUInt64LittleEndian(midpBytes!);
+
+                var versContainsVer = false;
+                if (hasVers)
+                {
+                    var count = versBytes!.Length / 4;
+                    var ascending = true;
+                    UInt32 prev = 0;
+                    for (var i = 0; i < count; i++)
+                    {
+                        var v = BinaryPrimitives.ReadUInt32LittleEndian(versBytes.AsSpan(i * 4, 4));
+                        if (i > 0 && v <= prev) ascending = false;
+                        if (v == ver) versContainsVer = true;
+                        prev = v;
+                    }
+                    versContainsVer &= ascending;
+                }
+
+                srepOk = hasVer && ver == RoughtimeVersion && hasRadi && radi > 0 && hasMidp && hasRoot && versContainsVer;
+                if (!srepOk)
+                    srepDetail = $"VER=0x{ver:X8} (expected 0x{RoughtimeVersion:X8}), RADI={radi}, VERS_ok={versContainsVer}";
+            }
+            else
+            {
+                srepDetail = "SREP missing or malformed";
+            }
+
+            Check("roughtime-srep", Roughtime, "RFC 10049 § 5.2.5", ReportLevel.Must,
+                  "SREP carries offered VER (present in ascending VERS), non-zero RADI, uint64 MIDP and 32-byte ROOT.",
+                  srepOk, srepDetail);
+
+            // CERT + DELE + delegation signature.
+            var hasCert = top.TryGetValue(RawRoughtimeConstants.TagCERT, out var certRaw) &&
+                          RawRoughtimeWire.TryParseMessage(certRaw, out var cert, out _);
+
+            Byte[]? onlinePubKey     = null;
+            Boolean certSigOk        = false;
+            Boolean windowOk         = false;
+            Boolean usedCapitalTCtx  = false;
+            String? certDetail       = null;
+
+            if (hasCert && RawRoughtimeWire.TryParseMessage(certRaw!, out cert, out _) &&
+                cert.TryGetValue(RawRoughtimeConstants.TagSIG,  out var certSigWire) &&
+                cert.TryGetValue(RawRoughtimeConstants.TagDELE, out var deleRaw) &&
+                RawRoughtimeWire.TryParseMessage(deleRaw, out var dele, out _) &&
+                dele.TryGetValue(RawRoughtimeConstants.TagPUBK, out var pubkWire) &&
+                dele.TryGetValue(RawRoughtimeConstants.TagMINT, out var mintBytes) && mintBytes.Length == 8 &&
+                dele.TryGetValue(RawRoughtimeConstants.TagMAXT, out var maxtBytes) && maxtBytes.Length == 8)
+            {
+                var alignedSig = (sigSize + 3) & ~3;
+                var alignedPk  = (pkSize  + 3) & ~3;
+                var padOk = certSigWire.Length == alignedSig && certSigWire.Skip(sigSize).All(b => b == 0) &&
+                            pubkWire.Length    == alignedPk  && pubkWire.Skip(pkSize).All(b => b == 0);
+
+                if (padOk)
+                {
+                    onlinePubKey = pubkWire[..pkSize];
+                    var (deleCtx, _) = RawRoughtimeCrypto.ContextsFor(RoughtimeVersion, UseAppendixBCasing: false);
+                    certSigOk = RawRoughtimeCrypto.Verify(RoughtimeVersion, RoughtimePublicKey, deleCtx, deleRaw, certSigWire.AsSpan(0, sigSize));
+
+                    if (!certSigOk && RoughtimeVersion == RawRoughtimeConstants.VerV1_Ed25519)
+                    {
+                        var (altDeleCtx, _) = RawRoughtimeCrypto.ContextsFor(RoughtimeVersion, UseAppendixBCasing: true);
+                        certSigOk = RawRoughtimeCrypto.Verify(RoughtimeVersion, RoughtimePublicKey, altDeleCtx, deleRaw, certSigWire.AsSpan(0, sigSize));
+                        usedCapitalTCtx = certSigOk;
+                    }
+                }
+                else
+                {
+                    certDetail = "CERT.SIG or DELE.PUBK length/zero-padding invalid";
+                }
+
+                var mint = BinaryPrimitives.ReadUInt64LittleEndian(mintBytes);
+                var maxt = BinaryPrimitives.ReadUInt64LittleEndian(maxtBytes);
+                windowOk = srepOk && midp >= mint && midp <= maxt;
+                if (certSigOk && !windowOk)
+                    certDetail = $"MIDP {midp} outside [{mint}, {maxt}]";
+            }
+            else
+            {
+                certDetail = "CERT or DELE missing/malformed";
+            }
+
+            Check("roughtime-cert", Roughtime, "RFC 10049 § 5.2.6", ReportLevel.Must,
+                  "CERT delegation signature verifies under the pinned root key and MINT <= MIDP <= MAXT.",
+                  certSigOk && windowOk,
+                  certSigOk && windowOk
+                      ? (usedCapitalTCtx ? "signed with Appendix B / draft-19 capital-T context ('RoughTime v1 ...')" : null)
+                      : certDetail ?? "delegation signature invalid");
+
+            // Merkle inclusion proof.
+            var hasIndx = top.TryGetValue(RawRoughtimeConstants.TagINDX, out var indxBytes) && indxBytes.Length == 4;
+            var hasPath = top.TryGetValue(RawRoughtimeConstants.TagPATH, out var pathBytes);
+            var merkleOk = hasIndx && hasPath && root is not null &&
+                           RawRoughtimeCrypto.VerifyMerklePath(reqPacket, BinaryPrimitives.ReadUInt32LittleEndian(indxBytes!), pathBytes!, root);
+
+            Check("roughtime-merkle", Roughtime, "RFC 10049 § 5.3.1", ReportLevel.Must,
+                  "Merkle tree inclusion proof (INDX/PATH -> ROOT) commits to the full request packet.",
+                  merkleOk, merkleOk ? null : "Merkle path or unused INDX bits invalid");
+
+            // Top-level SREP signature under delegated online key.
+            var respSigOk = false;
+            if (onlinePubKey is not null && hasSrep &&
+                top.TryGetValue(RawRoughtimeConstants.TagSIG, out var respSigWire) &&
+                respSigWire.Length == ((sigSize + 3) & ~3) &&
+                respSigWire.Skip(sigSize).All(b => b == 0))
+            {
+                var (_, respCtx) = RawRoughtimeCrypto.ContextsFor(RoughtimeVersion, UseAppendixBCasing: usedCapitalTCtx);
+                respSigOk = RawRoughtimeCrypto.Verify(RoughtimeVersion, onlinePubKey, respCtx, srepRaw!, respSigWire.AsSpan(0, sigSize));
+            }
+
+            Check("roughtime-sig", Roughtime, "RFC 10049 § 5.2.1", ReportLevel.Must,
+                  "Response SIG verifies over SREP under the delegated online public key.",
+                  respSigOk, respSigOk ? null : "SREP signature invalid");
+
+            if (srepOk)
+            {
+                var midpointUtc = DateTimeOffset.FromUnixTimeSeconds((Int64) midp);
+                var delta       = (midpointUtc - DateTimeOffset.UtcNow).Duration();
+                facts["Roughtime"] = $"{suiteName} (0x{RoughtimeVersion:X8}) over {transportLabel}/{RoughtimePort}, MIDP {midpointUtc:yyyy-MM-dd HH:mm:ss} UTC ± {radi} s, RTT {elapsed.TotalMilliseconds:0.1} ms";
+                if (RoughtimeVersion == RawRoughtimeConstants.VerV1_Ed25519 && certSigOk)
+                    facts["Roughtime ctx"] = usedCapitalTCtx
+                                                 ? "RoughTime v1 ... (RFC 10049 Appendix B / draft-19)"
+                                                 : "Roughtime v1 ... (RFC 10049 §§ 5.2.1/5.2.6)";
+
+                Check("roughtime-clock", Roughtime, "RFC 10049 § 5.2.5", ReportLevel.Should,
+                      "Reported MIDP agrees with local UTC within RADI + 60 s.",
+                      delta <= TimeSpan.FromSeconds(radi + 60),
+                      $"MIDP {midpointUtc:yyyy-MM-dd HH:mm:ss} UTC, delta {delta.TotalSeconds:0.1} s, RADI {radi} s");
+            }
+
+            // Gentle amplification guard check (1 short unpadded UDP request in non-brief UDP mode).
+            if (!Brief && !useTcp)
+            {
+                await Wait("Roughtime short UDP request (amplification guard)", CancellationToken);
+
+                var shortReqPacket = RawRoughtimeWire.WrapPacket(baseMsg);
+                var ampWait        = Timeout < TimeSpan.FromSeconds(2) ? Timeout : TimeSpan.FromSeconds(2);
+                Boolean? dropped   = null;
+                String?  ampDetail = null;
+
+                try
+                {
+                    var unexpected = await RawRoughtimeWire.ExchangeUdpAsync(address, RoughtimePort, shortReqPacket, ampWait, CancellationToken);
+                    dropped   = false;
+                    ampDetail = $"answered {unexpected.Length} octets to a {shortReqPacket.Length}-octet UDP request";
+                }
+                catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
+                {
+                    dropped   = true;
+                    ampDetail = $"ignored {shortReqPacket.Length}-octet unpadded UDP request";
+                }
+                catch (SocketException)
+                {
+                    dropped   = true;
+                    ampDetail = "refused or dropped";
+                }
+
+                Check("roughtime-amplification", Roughtime, "RFC 10049 § 9.7", ReportLevel.Must,
+                      "Server silently ignores UDP requests shorter than 1024 octets.",
+                      dropped, ampDetail);
+            }
 
         }
 

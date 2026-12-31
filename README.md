@@ -74,7 +74,7 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 31 December 2026, on .NET 11: **2180 tests green** in the hermetic gate (Norn's
+Verified state on 31 December 2026, on .NET 11: **2184 tests green** in the hermetic gate (Norn's
 own 685 included), and no open deviation. The last three, answers that Norn's client should refuse
 and took, were fixed in Norn on that day, see [A time server that lies](#a-time-server-that-lies).
 The last one before them, Norn's NTPv4 client measuring with the second of two signed responses, was
@@ -220,7 +220,11 @@ none of them made to do harm; `--brief` makes it one key exchange and two time r
 Identifier, so that a client which it has answered before has to discard it (§5.7).
 
 `ServerReportTests` holds it to both sides: Norn passes every check, and of 26 of the tricks above each
-is found by the check it is meant for, which the honest server passes.
+is found by the check it is meant for, which the honest server passes. With `--roughtime-pubkey` (and
+optionally `--roughtime-port`, `--roughtime-suite`, `--roughtime-tcp` or `--roughtime-only`), it also
+examines RFC 10049 Roughtime gently (one valid query plus one short UDP amplification-guard probe),
+checking framing, `SREP`, `CERT`/`DELE` signatures, Merkle inclusion, context-string casing and
+amplification refusal across all eight signature suites.
 
 ### A server under load
 
@@ -840,7 +844,8 @@ src/NTSConformance.Core/                 the harness
   Fixtures/                              Norn (with an SSH listener where asked), chronyd and ntp5-exp server
                                          fixtures, chrony-ntp5 and ntp5-exp as clients, OpenSSH's sshd and ssh
                                          with the relay of NTP over SSH, certificates, DebugX capture
-  Evil/                                  an NTS server that deceives its clients, its 46 tricks, and what
+  Evil/                                  an NTS server that deceives its clients (46 NTP/NTS tricks) and an
+                                         adversarial RFC 10049 Roughtime server (18 Roughtime tricks), and what
                                          a client has to make of each
   Fuzzing/                               makes nearly valid messages of valid ones, runs a property over
                                          them, and reduces the input that violates it

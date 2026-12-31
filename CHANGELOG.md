@@ -14,6 +14,15 @@ and `evil-time-server`. The tests, and what they found, are in the [README](READ
   suites (`ed25519`, `ed448`, `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`, `ed25519+ml-dsa-65`,
   `ed448+ml-dsa-87`, `slh-dsa-sha2-128s`).
 
+- `nts-server-report`: added gentle RFC 10049 Roughtime compliance checks (`--roughtime-pubkey`,
+  `--roughtime-port`, `--roughtime-suite`, `--roughtime-tcp`, `--roughtime-only`), verifying wire
+  framing, `SREP`, `CERT`/`DELE` signatures, Merkle inclusion, context-string casing and § 9.7 UDP
+  amplification refusal across all eight suites.
+- `evil-time-server`: added an RFC 10049 Roughtime liar mode (`--roughtime-trick`,
+  `--roughtime-port`, `--roughtime-suite`, `--roughtime-server-json`, `--list-roughtime`) with 18
+  tricks (signed clock lies `+1h`/`-1h`/`1970` that trigger malfeasance proofs, protocol/signature/Merkle
+  faults, grease and Appendix B capital-T context) usable standalone or alongside `--trick`.
+
 ## 1.0.0
 
 The first release.

@@ -61,6 +61,39 @@ namespace NTSConformance.Core.RawRoughtime
         public static readonly Byte[]  AppendixBDelegationContext = Encoding.ASCII.GetBytes("RoughTime v1 delegation signature\0");
         public static readonly Byte[]  AppendixBResponseContext   = Encoding.ASCII.GetBytes("RoughTime v1 response signature\0");
 
+        public static Boolean TryParseSuiteName(String Name, out UInt32 VersionId)
+        {
+            switch (Name.Trim().ToLowerInvariant())
+            {
+                case "ed25519":            VersionId = VerV1_Ed25519;      return true;
+                case "ed448":              VersionId = VerEd448;           return true;
+                case "ml-dsa-44":          VersionId = VerMLDsa44;         return true;
+                case "ml-dsa-65":          VersionId = VerMLDsa65;         return true;
+                case "ml-dsa-87":          VersionId = VerMLDsa87;         return true;
+                case "ed25519+ml-dsa-65":  VersionId = VerHybridEd25519;   return true;
+                case "ed448+ml-dsa-87":    VersionId = VerHybridEd448;     return true;
+                case "slh-dsa-sha2-128s":  VersionId = VerSlhDsaSha2_128s; return true;
+                default:                   VersionId = 0;                  return false;
+            }
+        }
+
+        public static String SuiteNameFor(UInt32 VersionId)
+            => VersionId switch
+               {
+                   VerV1_Ed25519      => "ed25519",
+                   VerEd448           => "ed448",
+                   VerMLDsa44         => "ml-dsa-44",
+                   VerMLDsa65         => "ml-dsa-65",
+                   VerMLDsa87         => "ml-dsa-87",
+                   VerHybridEd25519   => "ed25519+ml-dsa-65",
+                   VerHybridEd448     => "ed448+ml-dsa-87",
+                   VerSlhDsaSha2_128s => "slh-dsa-sha2-128s",
+                   _                  => $"0x{VersionId:X8}"
+               };
+
+        public static Boolean IsPostQuantum(UInt32 VersionId)
+            => VersionId is not (VerV1_Ed25519 or VerEd448);
+
     }
 
 
