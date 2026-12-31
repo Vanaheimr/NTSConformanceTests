@@ -3,6 +3,15 @@
 What is new for those who use the tools of a release: `norn`, `nts-server-report`, `nts-load-test`
 and `evil-time-server`. The tests, and what they found, are in the [README](README.md).
 
+## Unreleased
+
+- `norn`: added RFC 10049 Roughtime support (`norn roughtime`, `norn query --bootstrap-roughtime`,
+  `norn serve --roughtime-port --roughtime-suites`) with UDP and TCP (port 5319), multi-server
+  chaining, `application/roughtime-malfeasance+json` proof generation and verification, NTS-KE
+  cold-start clock bootstrapping, and crypto-agile signature suites (`ed25519`, `ed448`,
+  `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`, `ed25519+ml-dsa-65`, `ed448+ml-dsa-87`,
+  `slh-dsa-sha2-128s`).
+
 ## 1.0.0
 
 The first release.

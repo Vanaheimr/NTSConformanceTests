@@ -16,6 +16,7 @@ Use English for code, comments, documentation and commit messages.
 | Independent NTPv5 (draft-ietf-ntp-ntpv5-10) codec | `src/NTSConformance.Core/RawNtpV5/` |
 | Independent NTS-KE codec, scripted servers, HKDF, SSH Key Binding | `src/NTSConformance.Core/RawNtsKe/` |
 | Independent NTP over SSH & NTP over TLS codecs | `src/NTSConformance.Core/RawNtpOverSsh/`, `src/NTSConformance.Core/RawNtpOverTls/` |
+| Independent RFC 10049 Roughtime codec & scripted server | `src/NTSConformance.Core/RawRoughtime/` |
 | Fixtures (Norn, chrony, ntpd-rs, NTPv5 peers, OpenSSH, certs) | `src/NTSConformance.Core/Fixtures/` |
 | Adversarial lying server (46 tricks) & CLI | `src/NTSConformance.Core/Evil/`, `src/EvilTimeServer/` |
 | Compliance report scanner & CLI | `src/NTSConformance.Core/Report/`, `src/NTSServerReport/` |

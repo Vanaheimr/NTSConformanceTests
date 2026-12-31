@@ -7,11 +7,13 @@ using NTSConformance.Core.Evil;
 using NTSConformance.Core.Fixtures;
 using NTSConformance.Core.RawNtp;
 using NTSConformance.Core.RawNtpV5;
+using NTSConformance.Core.RawRoughtime;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.Roughtime;
 
 namespace NTSConformance.CLI.Tests
 {
@@ -314,6 +316,94 @@ namespace NTSConformance.CLI.Tests
                 Assert.That(Math.Abs(doc["offsetMilliseconds"]!.Value<Double>()), Is.LessThan(500.0),
                             "consensus offset must follow the two honest servers, not the 1-hour lie");
             });
+
+        }
+
+        #endregion
+
+        #region Roughtime (norn roughtime & query --bootstrap-roughtime)
+
+        [Test]
+        public async Task RoughtimeCli_ListsSuites_QueriesEd448AndMLDsa_DetectsAndVerifiesMalfeasance_AndBootstrapsQuery()
+        {
+
+            // 1. --list-suites must include Ed25519, Ed448 and PQC/hybrid suites.
+            var list = Norn.Run([ "roughtime", "--list-suites", "--json" ]);
+            Assert.That(list.ExitCode, Is.Zero, list.Transcript);
+            var suitesDoc  = JObject.Parse(list.StdOut);
+            var suiteNames = suitesDoc["suites"]!.Select(s => s["publicKeyType"]!.Value<String>()).ToArray();
+            Assert.That(suiteNames, Does.Contain("ed25519"));
+            Assert.That(suiteNames, Does.Contain("ed448"));
+            Assert.That(suiteNames, Does.Contain("ml-dsa-65"));
+            Assert.That(suiteNames, Does.Contain("ed448+ml-dsa-87"));
+            Assert.That(suiteNames, Does.Contain("slh-dsa-sha2-128s"));
+
+            // 2. Query an independent Ed448 scripted server directly.
+            await using var ed448Srv = new ScriptedRoughtimeServer(RawRoughtimeConstants.VerEd448);
+            var single = Norn.Run([ "roughtime", "127.0.0.1",
+                                    "--port",       ed448Srv.UdpPort.ToString(),
+                                    "--public-key", Convert.ToBase64String(ed448Srv.PublicKey),
+                                    "--suite",      "ed448",
+                                    "--udp", "--json" ]);
+            Assert.That(single.ExitCode, Is.Zero, single.Transcript);
+            var singleDoc = JObject.Parse(single.StdOut);
+            Assert.That(singleDoc["success"]?.Value<Boolean>(), Is.True, single.StdOut);
+
+            // 3. Chain 3 servers where 1 lies, emit malfeasance JSON, then verify it via --verify-malfeasance.
+            await using var honest1 = new ScriptedRoughtimeServer(RawRoughtimeConstants.VerV1_Ed25519);
+            await using var liar2   = new ScriptedRoughtimeServer(RawRoughtimeConstants.VerV1_Ed25519, ClockOffset: TimeSpan.FromHours(2));
+            await using var honest3 = new ScriptedRoughtimeServer(RawRoughtimeConstants.VerMLDsa65, EnableUdp: false, EnableTcp: true);
+
+            var serversFile     = Path.Combine(Path.GetTempPath(), $"rt-servers-{Guid.NewGuid():N}.json");
+            var honestFile      = Path.Combine(Path.GetTempPath(), $"rt-honest-{Guid.NewGuid():N}.json");
+            var malfeasanceFile = Path.Combine(Path.GetTempPath(), $"rt-malfeasance-{Guid.NewGuid():N}.json");
+
+            try
+            {
+                var mixedList = RoughtimeServerEndpoint.ToServerListJson([
+                    new RoughtimeServerEndpoint("h1", RoughtimeSuites.Ed25519, honest1.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", IPPort.Parse(honest1.UdpPort)) ]),
+                    new RoughtimeServerEndpoint("l2", RoughtimeSuites.Ed25519, liar2.PublicKey,   [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", IPPort.Parse(liar2.UdpPort)) ]),
+                    new RoughtimeServerEndpoint("h3", RoughtimeSuites.MLDsa65, honest3.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", IPPort.Parse(honest3.TcpPort)) ])
+                ]);
+                await File.WriteAllTextAsync(serversFile, mixedList);
+
+                var chainRun = Norn.Run([ "roughtime",
+                                          "--servers",         serversFile,
+                                          "--no-repeat",
+                                          "--min-servers",     "3",
+                                          "--malfeasance-out", malfeasanceFile,
+                                          "--json" ]);
+                Assert.That(chainRun.ExitCode, Is.EqualTo(1), "Malfeasance must yield non-zero exit code.");
+                Assert.That(File.Exists(malfeasanceFile), Is.True, "Malfeasance report file must be written.");
+
+                var verifyRun = Norn.Run([ "roughtime", "--verify-malfeasance", malfeasanceFile, "--json" ]);
+                Assert.That(verifyRun.ExitCode, Is.Zero, verifyRun.Transcript);
+                var verifyDoc = JObject.Parse(verifyRun.StdOut);
+                Assert.That(verifyDoc["validProof"]?.Value<Boolean>(), Is.True, verifyRun.StdOut);
+
+                // 4. norn query --bootstrap-roughtime against an honest server list + local NTS server.
+                var honestList = RoughtimeServerEndpoint.ToServerListJson([
+                    new RoughtimeServerEndpoint("h1", RoughtimeSuites.Ed25519, honest1.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", IPPort.Parse(honest1.UdpPort)) ]),
+                    new RoughtimeServerEndpoint("h3", RoughtimeSuites.MLDsa65, honest3.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", IPPort.Parse(honest3.TcpPort)) ])
+                ]);
+                await File.WriteAllTextAsync(honestFile, honestList);
+
+                await using var nts = await NornServerFixture.StartAsync();
+                var queryRun = Norn.Run([ "query", "127.0.0.1",
+                                          "--ke-port",             nts.NTSKEPort.ToString(),
+                                          "--port",                nts.NTPPort.ToString(),
+                                          "--bootstrap-roughtime", honestFile,
+                                          "--insecure", "--ipv4", "--timeout", "30", "--json" ]);
+                Assert.That(queryRun.ExitCode, Is.Zero, queryRun.Transcript);
+                var queryDoc = JObject.Parse(queryRun.StdOut);
+                Assert.That(queryDoc["success"]?.Value<Boolean>(), Is.True, queryRun.StdOut);
+            }
+            finally
+            {
+                try { File.Delete(serversFile); }     catch { }
+                try { File.Delete(honestFile); }      catch { }
+                try { File.Delete(malfeasanceFile); } catch { }
+            }
 
         }
 

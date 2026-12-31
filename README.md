@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 31 December 2026, on .NET 11: **2124 tests green** in the hermetic gate (Norn's
-own 660 included), and no open deviation. The last three, answers that Norn's client should refuse
+Verified state on 31 December 2026, on .NET 11: **2176 tests green** in the hermetic gate (Norn's
+own 682 included), and no open deviation. The last three, answers that Norn's client should refuse
 and took, were fixed in Norn on that day, see [A time server that lies](#a-time-server-that-lies).
 The last one before them, Norn's NTPv4 client measuring with the second of two signed responses, was
 fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915)); an earlier one,
@@ -727,10 +727,41 @@ streams out, which is the whole of what a CLI promises.
 
 | | Focus | |
 |---|---|:--:|
-| `norn query` | Measures against an NTS, plain NTP, NTP-over-TLS or NTP-over-SSH server; `--plain`, `--tls`, `--ssh`, `--ke-ssh`, `--ntpv5`, `--negotiate`, `--signed`, `--count`, `--interleaved`, `--insecure` reach what they name, a Kiss-o'-Death is reported as itself rather than as four failed NTS checks | ✅ |
+| `norn query` | Measures against an NTS, plain NTP, NTP-over-TLS or NTP-over-SSH server; `--plain`, `--tls`, `--ssh`, `--ke-ssh`, `--ntpv5`, `--negotiate`, `--signed`, `--bootstrap-roughtime`, `--count`, `--interleaved`, `--insecure` reach what they name, a Kiss-o'-Death is reported as itself rather than as four failed NTS checks | ✅ |
 | `norn group` | Queries several servers in parallel via `TimeSourceGroup` (RFC 5905 § 11.2.1 root-distance selection or `--max-deviation`), outvoting lying servers and reporting `SetAside` and consensus offset | ✅ |
 | `norn ke` | Runs the key exchange over TLS or SSH (`--ssh`) with optional NTPv5 (`--ntpv5`) and reports the TLS/SSH details, negotiated protocols, AEAD, certificate/host key, timings and records | ✅ |
-| `norn serve` | Runs a server; `--stratum`, `--refid`, `--rate-limit`, `--deny`, `--allow`, `--ntpv5`, `--tls-port`, `--no-plain` and `--signing-key` reach the wire. An `--allow` without `--deny` is refused, with the command line that was most likely meant, and so is a network that changes nothing. A taken port fails with a sentence rather than a stack trace. Supports systemd socket activation (`LISTEN_FDS`) and service notifications (`sd_notify`: `READY=1`, `STATUS=…`, `WATCHDOG=1`, `STOPPING=1`) | ✅ |
+| `norn roughtime` | Queries RFC 10049 Roughtime servers (UDP/TCP, Ed25519/Ed448/ML-DSA/hybrids/SLH-DSA), chains server lists (`--servers`), writes `application/roughtime-malfeasance+json` (`--malfeasance-out`) and independently verifies saved reports (`--verify-malfeasance`) | ✅ |
+| `norn serve` | Runs a server; `--stratum`, `--refid`, `--rate-limit`, `--deny`, `--allow`, `--ntpv5`, `--tls-port`, `--roughtime-port`, `--roughtime-suites`, `--no-plain` and `--signing-key` reach the wire. An `--allow` without `--deny` is refused, with the command line that was most likely meant, and so is a network that changes nothing. A taken port fails with a sentence rather than a stack trace. Supports systemd socket activation (`LISTEN_FDS`) and service notifications (`sd_notify`: `READY=1`, `STATUS=…`, `WATCHDOG=1`, `STOPPING=1`) | ✅ |
+
+### Roughtime — RFC 10049 (and crypto-agile Ed448 / PQC suites)
+
+Norn implements RFC 10049 Roughtime on UDP and TCP (port 5319) as a cold-start bootstrap for
+NTS-KE certificate validation and as a standalone client/server, plus version-bound crypto-agile
+suites in the RFC 10049 § 12.2 Private Use range (`0xC04E____`): `ed448` (`0xC04E0001`),
+`ml-dsa-44` (`0xC04E0011`), `ml-dsa-65` (`0xC04E0012`), `ml-dsa-87` (`0xC04E0013`),
+classical+PQC hybrids `ed25519+ml-dsa-65` (`0xC04E0021`) and `ed448+ml-dsa-87` (`0xC04E0022`),
+and `slh-dsa-sha2-128s` (`0xC04E0031`). All wire, Merkle and cryptographic checks are asserted
+independently by `RawRoughtime` and `ScriptedRoughtimeServer`.
+
+| Section | Focus | |
+|---|---|:--:|
+| § 4, § 5 | `"ROUGHTIM"` packet framing (UDP and TCP), strictly ascending uint32 tags, 4-octet offset alignment, rejection of non-4-aligned offsets, unsorted/duplicate tags, trailing bytes and non-zero alignment padding | ✅ |
+| § 5.1, § 9.7 | Client UDP `ZZZZ` padding >= 1024 octets; server silently drops short UDP requests (< 1024 B) while accepting unpadded TCP requests; unknown `SRV`, `TYPE!=0` and wrong `NONC` length ignored | ✅ |
+| § 5.2, § 5.4 | Client rejects `TYPE!=1`, wrong `NONC`, unoffered `VER`, `VER` absent from `VERS`, `RADI=0`, `MIDP` outside `[MINT, MAXT]`, corrupt `CERT.SIG` or root `SIG`, corrupt `ROOT` and non-zero unused `INDX` bits | ✅ |
+| § 5.3 | SHA-512/256 Merkle tree (`0x00` leaf over full request packet, `0x01` internal node, `0xff` `SRV`), multi-request batch signing (`BuildBatchForKey`) verified independently | ✅ |
+| § 6 | Cold-start NTS-KE bootstrap: a simulated `1970-01-01` clock fails strict X.509 certificate validation (`NotTimeValid`), then establishes a monotonic `RoughtimeTimeProvider` from two independent Roughtime servers and completes strict X.509 NTS-KE + authenticated NTPv5 | ✅ |
+| § 7 | Unknown grease tags in server responses ignored without breaking verification | ✅ |
+| § 8.2, § 8.3, § 8.4.1 | `application/roughtime-server+json` (Appendix A) round-trip; multi-server causal chaining (`H(prev_resp \|\| rand)`); lying server produces cryptographically verifiable `application/roughtime-malfeasance+json`; published RFC 10049 Appendix B 3-server vector verified byte-for-byte | ✅ |
+| § 9.5 | All 8 signature suites (`ed25519`, `ed448`, `ml-dsa-44/65/87`, `ed25519+ml-dsa-65`, `ed448+ml-dsa-87`, `slh-dsa-sha2-128s`) verified independently end-to-end; hybrid suites fail if either classical or PQC half is tampered | ✅ |
+| Fuzzing | Differential fuzzing (`RoughtimeFuzzTests`) of `RoughtimePacket.TryParse`, `RoughtimeClient.ValidateResponsePacket` and `RoughtimeServer.HandleRequestPacket` against `RawRoughtimeWire` (50,000 iterations) | ✅ |
+
+> **Note on RFC 10049 § 5.2.1 / § 5.2.6 vs. Appendix B context-string casing:** RFC 10049's prose
+> in §§ 5.2.1 and 5.2.6 specifies lowercase `"Roughtime v1 response signature\0"` and
+> `"Roughtime v1 delegation signature\0"`, whereas RFC 10049 Appendix B's published 3-server
+> malfeasance vectors (generated 2026-03-16, matching `draft-ietf-ntp-roughtime-19`) sign with
+> capital `T` (`"RoughTime v1 ..."`). Norn's server signs with the RFC 10049 prose string, while
+> Norn's v1 verifier accepts both casings (keeping delegation and response contexts strictly
+> disjoint) so it interoperates with both prose-strict and Appendix B / draft-19 peers.
 | Exit codes | 0 success, 1 the operation failed, 2 the command line could not be understood — a mistyped option is an error rather than a shrug | ✅ |
 | `--json` | stdout carries the document and nothing else; warnings and errors stay on stderr, including on failure | ✅ |
 
@@ -782,12 +813,6 @@ Deliberately not covered, and why:
   flag and the Time32 format, and replaced the reference-ID Bloom filter. What Norn answers and
   asks of it is tested [above](#ntpv5--draft-ietf-ntp-ntpv5-10), pinned to -10; only the MAC waits
   for Norn to do it.
-- **RFC 10049 Roughtime** — October 2026, Experimental. A different protocol with a different
-  goal: rough time from servers you need not trust individually, on its own port (5319) with
-  its own messages, and neither NTP packets nor NTS-KE anywhere in it. Its one point of
-  contact with NTS is upstream of the handshake — a client with no trustworthy clock yet can
-  use it to get the time it needs to check an NTS-KE server's certificate — and that is the
-  client's bootstrapping, not something Norn's NTS implementation does.
 - **Leap second handling** — Norn reports the leap indicator it is given. Getting a leap right
   end to end needs a leap-second file and a clock that can be steered, which belongs to
   whatever does the steering rather than to the protocol implementation.
@@ -807,6 +832,8 @@ src/NTSConformance.Core/                 the harness
                                          NTS-KE over SSH
   RawNtpOverSsh/                         NTP over SSH from section 10.3 of the white paper, and a
                                          scripted server in its subsystem
+  RawRoughtime/                          independent RFC 10049 Roughtime codec, crypto-agile suites
+                                         (Ed25519, Ed448, ML-DSA, hybrids, SLH-DSA) and scripted server
   Fixtures/                              Norn (with an SSH listener where asked), chronyd and ntp5-exp server
                                          fixtures, chrony-ntp5 and ntp5-exp as clients, OpenSSH's sshd and ssh
                                          with the relay of NTP over SSH, certificates, DebugX capture
