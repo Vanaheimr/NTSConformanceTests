@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 31 December 2026, on .NET 11: **2184 tests green** in the hermetic gate (Norn's
-own 685 included), and no open deviation. The last three, answers that Norn's client should refuse
+Verified state on 31 December 2026, on .NET 11: **2186 tests green** in the hermetic gate (Norn's
+own 686 included), and no open deviation. The last three, answers that Norn's client should refuse
 and took, were fixed in Norn on that day, see [A time server that lies](#a-time-server-that-lies).
 The last one before them, Norn's NTPv4 client measuring with the second of two signed responses, was
 fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915)); an earlier one,
@@ -758,7 +758,7 @@ independently by `RawRoughtime` and `ScriptedRoughtimeServer`.
 | § 8.2, § 8.3, § 8.4.1 | `application/roughtime-server+json` (Appendix A) round-trip; multi-server causal chaining (`H(prev_resp \|\| rand)`); lying server produces cryptographically verifiable `application/roughtime-malfeasance+json`; published RFC 10049 Appendix B 3-server vector verified byte-for-byte | ✅ |
 | § 9.5 | All 8 signature suites (`ed25519`, `ed448`, `ml-dsa-44/65/87`, `ed25519+ml-dsa-65`, `ed448+ml-dsa-87`, `slh-dsa-sha2-128s`) verified independently end-to-end; hybrid suites fail if either classical or PQC half is tampered | ✅ |
 | Fuzzing | Differential fuzzing (`RoughtimeFuzzTests`) of `RoughtimePacket.TryParse`, `RoughtimeClient.ValidateResponsePacket` and `RoughtimeServer.HandleRequestPacket` against `RawRoughtimeWire` (50,000 iterations) | ✅ |
-| Ops & Online Interop | Persistent root key store (`RoughtimeKeyStore`, `0600` on Unix), `System.Diagnostics.Metrics` (`Vanaheimr.Norn.Roughtime.Server`), systemd `FileDescriptorName=roughtime` socket activation, and live `Online` interop against `roughtime.se:5319`, `time.txryan.com:2002` and `time.corvaglianetworks.com:2002` chained into strict public NTS-KE (`ptbtime1.ptb.de`) | ✅ |
+| Ops & Online Interop | Persistent root key store (`RoughtimeKeyStore`, `0600` on Unix), `System.Diagnostics.Metrics` (`Vanaheimr.Norn.Roughtime.Server`), TCP connection limits (global `SemaphoreSlim`, per-IPv4/IPv6-`/64` cap, idle timeout and absolute connection lifetime), systemd `FileDescriptorName=roughtime` socket activation, and live `Online` interop against `roughtime.se:5319`, `time.txryan.com:2002` and `time.corvaglianetworks.com:2002` chained into strict public NTS-KE (`ptbtime1.ptb.de`) | ✅ |
 
 > **Note on RFC 10049 § 5.2.1 / § 5.2.6 vs. Appendix B context-string casing:** RFC 10049's prose
 > in §§ 5.2.1 and 5.2.6 specifies lowercase `"Roughtime v1 response signature\0"` and

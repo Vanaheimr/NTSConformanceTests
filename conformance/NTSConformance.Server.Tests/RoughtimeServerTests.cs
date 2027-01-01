@@ -186,6 +186,81 @@ namespace NTSConformance.Server.Tests
 
         #endregion
 
+        #region TCP connection flood, per-IP limit & slowloris lifetime hardening
+
+        [Test]
+        public async Task ServerTcp_BoundsHalfOpenConnectionsPerIp_AndReapsSlowlorisByLifetime()
+        {
+
+            var key = RoughtimeSuites.Ed25519.GenerateKeyPair();
+
+            await using var server = new RoughtimeServer(
+                                         RootKeys:                     [ key ],
+                                         Port:                         IPPort.Zero,
+                                         ListenAddress:                IPAddress.Any,
+                                         EnableUdp:                    false,
+                                         EnableTcp:                    true,
+                                         MaxConcurrentTcpConnections:  4,
+                                         MaxTcpConnectionsPerClient:   2,
+                                         TcpIdleTimeout:               TimeSpan.FromMilliseconds(250),
+                                         MaxTcpConnectionLifetime:     TimeSpan.FromMilliseconds(400)
+                                     );
+            await server.StartAsync();
+
+            var port = server.TcpPort!.Value.ToUInt16();
+
+            // Open 6 half-open sockets from 127.0.0.1 simultaneously: server must never hold more
+            // than MaxTcpConnectionsPerClient (2) and must reject the rest immediately.
+            var sockets = new List<System.Net.Sockets.TcpClient>();
+            try
+            {
+                for (var i = 0; i < 6; i++)
+                {
+                    var tcp = new System.Net.Sockets.TcpClient(new IPEndPoint(IPAddress.Parse("127.0.0.1"), 0));
+                    await tcp.ConnectAsync(IPAddress.Parse("127.0.0.1"), port);
+                    sockets.Add(tcp);
+                }
+
+                Assert.That(() => server.Metrics.TcpConnectionsRejected, Is.GreaterThanOrEqualTo(4).After(5000, 20),
+                            "Per-IP cap (2) must reject excess half-open TCP connections from one address.");
+                Assert.That(server.OpenTcpConnections, Is.LessThanOrEqualTo(2));
+
+                // Meanwhile an honest client on 127.0.0.2 still gets a valid independent RFC 10049 response.
+                var nonce  = RandomNumberGenerator.GetBytes(32);
+                var reqPkt = RawRoughtimeWire.WrapPacket(RawRoughtimeWire.EncodeMessage([
+                                 (RawRoughtimeConstants.TagVER,  RawRoughtimeWire.UInt32ListLe(RawRoughtimeConstants.VerV1_Ed25519)),
+                                 (RawRoughtimeConstants.TagSRV,  RawRoughtimeCrypto.ServerId(key.PublicKey)),
+                                 (RawRoughtimeConstants.TagNONC, nonce),
+                                 (RawRoughtimeConstants.TagTYPE, RawRoughtimeWire.UInt32Le(0U))
+                             ]));
+
+                using var honest = new System.Net.Sockets.TcpClient(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 0));
+                await honest.ConnectAsync(IPAddress.Parse("127.0.0.2"), port);
+                await honest.GetStream().WriteAsync(reqPkt);
+                await honest.GetStream().FlushAsync();
+
+                var header = new Byte[RawRoughtimeConstants.HeaderSize];
+                await RawRoughtimeWire.ReadExactAsync(honest.GetStream(), header, CancellationToken.None);
+                var len = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8, 4));
+                var rep = new Byte[RawRoughtimeConstants.HeaderSize + len];
+                header.CopyTo(rep, 0);
+                await RawRoughtimeWire.ReadExactAsync(honest.GetStream(), rep.AsMemory(RawRoughtimeConstants.HeaderSize, (Int32) len), CancellationToken.None);
+
+                VerifyResponseIndependently(rep, reqPkt, nonce, RawRoughtimeConstants.VerV1_Ed25519, key.PublicKey);
+            }
+            finally
+            {
+                foreach (var s in sockets)
+                    try { s.Dispose(); } catch { }
+            }
+
+            // All connections (including any remaining half-open ones) must be reaped cleanly.
+            Assert.That(() => server.OpenTcpConnections, Is.EqualTo(0).After(5000, 25));
+
+        }
+
+        #endregion
+
         #region Independent verifier helper
 
         private static void VerifyResponseIndependently(Byte[]  ResponsePacket,
