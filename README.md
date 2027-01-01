@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 31 December 2026, on .NET 11: **2186 tests green** in the hermetic gate (Norn's
-own 686 included), and no open deviation. The last three, answers that Norn's client should refuse
+Verified state on 1 January 2027, on .NET 11: **2189 tests green** in the hermetic gate (Norn's
+own 687 included), and no open deviation. The last three, answers that Norn's client should refuse
 and took, were fixed in Norn on that day, see [A time server that lies](#a-time-server-that-lies).
 The last one before them, Norn's NTPv4 client measuring with the second of two signed responses, was
 fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915)); an earlier one,
@@ -749,7 +749,7 @@ independently by `RawRoughtime` and `ScriptedRoughtimeServer`.
 
 | Section | Focus | |
 |---|---|:--:|
-| § 4, § 5 | `"ROUGHTIM"` packet framing (UDP and TCP), strictly ascending uint32 tags, 4-octet offset alignment, rejection of non-4-aligned offsets, unsorted/duplicate tags, trailing bytes and non-zero alignment padding | ✅ |
+| § 4, § 5 | `"ROUGHTIM"` packet framing (UDP and TCP), strictly ascending uint32 tags, 4-octet offset alignment, rejection of non-4-aligned offsets, unsorted/duplicate tags, trailing bytes and non-zero alignment padding; per-server exponential backoff (`min(1.5^(n-1), 86400)` s) never reset until a properly signed response is verified | ✅ |
 | § 5.1, § 9.7 | Client UDP `ZZZZ` padding >= 1024 octets; server silently drops short UDP requests (< 1024 B) while accepting unpadded TCP requests; unknown `SRV`, `TYPE!=0` and wrong `NONC` length ignored | ✅ |
 | § 5.2, § 5.4 | Client rejects `TYPE!=1`, wrong `NONC`, unoffered `VER`, `VER` absent from `VERS`, `RADI=0`, `MIDP` outside `[MINT, MAXT]`, corrupt `CERT.SIG` or root `SIG`, corrupt `ROOT` and non-zero unused `INDX` bits | ✅ |
 | § 5.3 | SHA-512/256 Merkle tree (`0x00` leaf over full request packet, `0x01` internal node, `0xff` `SRV`), multi-request batch signing (`BuildBatchForKey`) verified independently | ✅ |

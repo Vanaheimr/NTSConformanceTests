@@ -269,6 +269,127 @@ namespace NTSConformance.Client.Tests
 
         #endregion
 
+        #region RFC 10049 § 5 Exponential backoff (no wire traffic during backoff; no reset on forged signature)
+
+        [Test]
+        public async Task Client_EnforcesPerServerExponentialBackoff_WithoutResettingOnInvalidSignature()
+        {
+
+            // Use an independent EvilRoughtimeServer that returns invalid SREP signatures so we can
+            // observe exact wire packet counts (RequestsAnswered) while backoff is active.
+            await using var forged = new NTSConformance.Core.Evil.EvilRoughtimeServer(
+                                         NTSConformance.Core.Evil.EvilRoughtimeTricks.Find("bad-response-sig")!
+                                     );
+
+            var clock    = new ManualClock();
+            var client   = new RoughtimeClient(Timeout: TimeSpan.FromSeconds(5), TimeProvider: clock);
+            var endpoint = new RoughtimeServerEndpoint(
+                               "forged-sig",
+                               RoughtimeSuites.Ed25519,
+                               forged.PublicKey,
+                               [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", forged.UdpPort!.Value) ]
+                           );
+
+            // Attempt 1 -> server answers with invalid signature -> failure #1 (1.0 s backoff).
+            var r1 = await client.QuerySingleAsync(endpoint);
+            Assert.That(r1.Success, Is.False);
+            Assert.That(forged.RequestsAnswered, Is.EqualTo(1));
+            Assert.That(client.GetBackoffState(endpoint).ConsecutiveFailures, Is.EqualTo(1));
+            Assert.That(client.GetBackoffState(endpoint).LastBackoffInterval, Is.EqualTo(TimeSpan.FromSeconds(1.0)));
+
+            // Immediate retry during active backoff MUST NOT hit the wire at all.
+            clock.Advance(TimeSpan.FromMilliseconds(900));
+            var rBlocked = await client.QuerySingleAsync(endpoint);
+            Assert.That(rBlocked.Success, Is.False);
+            Assert.That(rBlocked.BackoffRemaining, Is.EqualTo(TimeSpan.FromMilliseconds(100)));
+            Assert.That(forged.RequestsAnswered, Is.EqualTo(1),
+                        "RFC 10049 § 5: client must not transmit while exponential backoff is active.");
+
+            // Advance past 1.0 s -> Attempt 2 -> invalid signature again -> failure #2 (1.5 s backoff).
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            var r2 = await client.QuerySingleAsync(endpoint);
+            Assert.That(r2.Success, Is.False);
+            Assert.That(forged.RequestsAnswered, Is.EqualTo(2));
+            Assert.That(client.GetBackoffState(endpoint).ConsecutiveFailures, Is.EqualTo(2));
+            Assert.That(client.GetBackoffState(endpoint).LastBackoffInterval, Is.EqualTo(TimeSpan.FromSeconds(1.5)));
+
+            // Advance past 1.5 s -> Attempt 3 -> invalid signature again -> failure #3 (2.25 s backoff).
+            clock.Advance(TimeSpan.FromSeconds(1.5));
+            var r3 = await client.QuerySingleAsync(endpoint);
+            Assert.That(r3.Success, Is.False);
+            Assert.That(forged.RequestsAnswered, Is.EqualTo(3));
+            Assert.That(client.GetBackoffState(endpoint).ConsecutiveFailures, Is.EqualTo(3));
+            Assert.That(client.GetBackoffState(endpoint).LastBackoffInterval, Is.EqualTo(TimeSpan.FromSeconds(2.25)));
+
+        }
+
+        [Test]
+        public async Task Client_WithWaitForBackoffAndRetries_SleepsBackoffAndSucceedsOnRecovery()
+        {
+
+            // Flaky raw UDP responder: drops the first 2 requests, answers validly on the 3rd.
+            var key = RoughtimeSuites.Ed25519.GenerateKeyPair();
+            await using var backing = new RoughtimeServer([ key ], Port: IPPort.Zero, ListenAddress: System.Net.IPAddress.Loopback, EnableUdp: false, EnableTcp: true);
+            await backing.StartAsync();
+
+            using var flakyUdp = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            var flakyPort      = ((System.Net.IPEndPoint) flakyUdp.Client.LocalEndPoint!).Port;
+            using var stopCts  = new CancellationTokenSource();
+            var seen           = 0;
+
+            var proxyTask = Task.Run(async () => {
+                while (!stopCts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var pkt = await flakyUdp.ReceiveAsync(stopCts.Token);
+                        var n   = Interlocked.Increment(ref seen);
+                        if (n <= 2)
+                            continue; // Drop first 2 requests.
+                        var reply = backing.HandleRequestPacket(pkt.Buffer, RoughtimeTransport.Udp);
+                        if (reply is not null)
+                            await flakyUdp.SendAsync(reply, pkt.RemoteEndPoint, stopCts.Token);
+                    }
+                    catch (OperationCanceledException) { break; }
+                    catch (ObjectDisposedException)    { break; }
+                }
+            });
+
+            try
+            {
+                var fastPolicy = new RoughtimeBackoffPolicy(InitialInterval: TimeSpan.FromMilliseconds(50), MaxInterval: TimeSpan.FromSeconds(2), Base: 1.5);
+                var client     = new RoughtimeClient(
+                                     Timeout:        TimeSpan.FromMilliseconds(150),
+                                     BackoffPolicy:  fastPolicy,
+                                     WaitForBackoff: true,
+                                     MaxRetries:     3
+                                 );
+
+                var ep = new RoughtimeServerEndpoint("flaky", key.Suite, key.PublicKey,
+                                                     [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", IPPort.Parse(flakyPort)) ]);
+
+                var sw  = System.Diagnostics.Stopwatch.StartNew();
+                var res = await client.QuerySingleAsync(ep);
+                sw.Stop();
+
+                Assert.That(res.Success, Is.True, res.ErrorMessage);
+                Assert.That(seen, Is.EqualTo(3));
+                // 2 failures -> waited at least 50 ms + 75 ms = 125 ms of exponential backoff.
+                Assert.That(sw.Elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(100)));
+                Assert.That(client.GetBackoffState(ep).ConsecutiveFailures, Is.EqualTo(0),
+                            "Valid signed response on retry #3 must reset the backoff state.");
+            }
+            finally
+            {
+                await stopCts.CancelAsync();
+                flakyUdp.Close();
+                try { await proxyTask; } catch { }
+            }
+
+        }
+
+        #endregion
+
     }
 
 }
