@@ -99,7 +99,8 @@ namespace NTSConformance.Server.Tests
             var nonce = RandomNumberGenerator.GetBytes(32);
             var srvId = RawRoughtimeCrypto.ServerId(key.PublicKey);
 
-            // 1. Short UDP request (< 1024 bytes) MUST be ignored (RFC 10049 § 9.7).
+            // 1. Short unpadded UDP request whose response would exceed the request length MUST be
+            //    dropped to prevent amplification (RFC 10049 § 5.1, § 9.7).
             var shortReq = RawRoughtimeWire.WrapPacket(RawRoughtimeWire.EncodeMessage([
                                (RawRoughtimeConstants.TagVER,  RawRoughtimeWire.UInt32ListLe(RawRoughtimeConstants.VerV1_Ed25519)),
                                (RawRoughtimeConstants.TagSRV,  srvId),
@@ -107,7 +108,7 @@ namespace NTSConformance.Server.Tests
                                (RawRoughtimeConstants.TagTYPE, RawRoughtimeWire.UInt32Le(0U))
                            ]));
             Assert.That(server.HandleRequestPacket(shortReq, RoughtimeTransport.Udp), Is.Null,
-                        "Short UDP request must be dropped to prevent amplification (RFC 10049 § 9.7).");
+                        "UDP request shorter than its response must be dropped to prevent amplification (RFC 10049 § 9.7).");
             Assert.That(server.Metrics.AmplificationRefused, Is.EqualTo(1));
 
             // Same unpadded request MUST succeed over TCP (RFC 10049 § 5).

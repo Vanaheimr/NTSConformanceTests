@@ -381,10 +381,11 @@ namespace NTSConformance.CLI.Tests
                 var verifyDoc = JObject.Parse(verifyRun.StdOut);
                 Assert.That(verifyDoc["validProof"]?.Value<Boolean>(), Is.True, verifyRun.StdOut);
 
-                // 4. norn query --bootstrap-roughtime against an honest server list + local NTS server.
+                // 4. norn query --bootstrap-roughtime against an honest 3-server list (RFC 10049 § 8.1) + local NTS server.
                 var honestList = RoughtimeServerEndpoint.ToServerListJson([
-                    new RoughtimeServerEndpoint("h1", RoughtimeSuites.Ed25519, honest1.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", IPPort.Parse(honest1.UdpPort)) ]),
-                    new RoughtimeServerEndpoint("h3", RoughtimeSuites.MLDsa65, honest3.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", IPPort.Parse(honest3.TcpPort)) ])
+                    new RoughtimeServerEndpoint("h1", RoughtimeSuites.Ed25519, honest1.PublicKey,  [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", IPPort.Parse(honest1.UdpPort)) ]),
+                    new RoughtimeServerEndpoint("h2", RoughtimeSuites.Ed448,   ed448Srv.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", IPPort.Parse(ed448Srv.UdpPort)) ]),
+                    new RoughtimeServerEndpoint("h3", RoughtimeSuites.MLDsa65, honest3.PublicKey,  [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", IPPort.Parse(honest3.TcpPort)) ])
                 ]);
                 await File.WriteAllTextAsync(honestFile, honestList);
 

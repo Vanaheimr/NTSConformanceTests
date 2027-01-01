@@ -1149,18 +1149,32 @@ namespace NTSConformance.Core.Report
 
             if (srepOk)
             {
-                var midpointUtc = DateTimeOffset.FromUnixTimeSeconds((Int64) midp);
-                var delta       = (midpointUtc - DateTimeOffset.UtcNow).Duration();
-                facts["Roughtime"] = $"{suiteName} (0x{RoughtimeVersion:X8}) over {transportLabel}/{RoughtimePort}, MIDP {midpointUtc:yyyy-MM-dd HH:mm:ss} UTC ± {radi} s, RTT {elapsed.TotalMilliseconds:0.1} ms";
+                const UInt64 maxUnixSeconds = 253_402_300_799UL;
+                var representable = midp <= maxUnixSeconds;
+
+                if (representable)
+                {
+                    var midpointUtc = DateTimeOffset.FromUnixTimeSeconds((Int64) midp);
+                    var delta       = (midpointUtc - DateTimeOffset.UtcNow).Duration();
+                    facts["Roughtime"] = $"{suiteName} (0x{RoughtimeVersion:X8}) over {transportLabel}/{RoughtimePort}, MIDP {midpointUtc:yyyy-MM-dd HH:mm:ss} UTC ± {radi} s, RTT {elapsed.TotalMilliseconds:0.1} ms";
+                    Check("roughtime-clock", Roughtime, "RFC 10049 § 5.2.5", ReportLevel.Should,
+                          "Reported MIDP agrees with local UTC within RADI + 60 s.",
+                          delta <= TimeSpan.FromSeconds(radi + 60),
+                          $"MIDP {midpointUtc:yyyy-MM-dd HH:mm:ss} UTC, delta {delta.TotalSeconds:0.1} s, RADI {radi} s");
+                }
+                else
+                {
+                    facts["Roughtime"] = $"{suiteName} (0x{RoughtimeVersion:X8}) over {transportLabel}/{RoughtimePort}, MIDP {midp} s (out of DateTimeOffset range) ± {radi} s, RTT {elapsed.TotalMilliseconds:0.1} ms";
+                    Check("roughtime-clock", Roughtime, "RFC 10049 § 5.2.5", ReportLevel.Should,
+                          "Reported MIDP agrees with local UTC within RADI + 60 s.",
+                          false,
+                          $"MIDP {midp} exceeds representable UTC timestamp range");
+                }
+
                 if (RoughtimeVersion == RawRoughtimeConstants.VerV1_Ed25519 && certSigOk)
                     facts["Roughtime ctx"] = usedCapitalTCtx
                                                  ? "RoughTime v1 ... (RFC 10049 Appendix B / draft-19)"
                                                  : "Roughtime v1 ... (RFC 10049 §§ 5.2.1/5.2.6)";
-
-                Check("roughtime-clock", Roughtime, "RFC 10049 § 5.2.5", ReportLevel.Should,
-                      "Reported MIDP agrees with local UTC within RADI + 60 s.",
-                      delta <= TimeSpan.FromSeconds(radi + 60),
-                      $"MIDP {midpointUtc:yyyy-MM-dd HH:mm:ss} UTC, delta {delta.TotalSeconds:0.1} s, RADI {radi} s");
             }
 
             // Gentle amplification guard check (1 short unpadded UDP request in non-brief UDP mode).
@@ -1170,29 +1184,29 @@ namespace NTSConformance.Core.Report
 
                 var shortReqPacket = RawRoughtimeWire.WrapPacket(baseMsg);
                 var ampWait        = Timeout < TimeSpan.FromSeconds(2) ? Timeout : TimeSpan.FromSeconds(2);
-                Boolean? dropped   = null;
+                Boolean? noAmp     = null;
                 String?  ampDetail = null;
 
                 try
                 {
                     var unexpected = await RawRoughtimeWire.ExchangeUdpAsync(address, RoughtimePort, shortReqPacket, ampWait, CancellationToken);
-                    dropped   = false;
+                    noAmp     = unexpected.Length <= shortReqPacket.Length;
                     ampDetail = $"answered {unexpected.Length} octets to a {shortReqPacket.Length}-octet UDP request";
                 }
                 catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
                 {
-                    dropped   = true;
+                    noAmp     = true;
                     ampDetail = $"ignored {shortReqPacket.Length}-octet unpadded UDP request";
                 }
                 catch (SocketException)
                 {
-                    dropped   = true;
+                    noAmp     = true;
                     ampDetail = "refused or dropped";
                 }
 
-                Check("roughtime-amplification", Roughtime, "RFC 10049 § 9.7", ReportLevel.Must,
-                      "Server silently ignores UDP requests shorter than 1024 octets.",
-                      dropped, ampDetail);
+                Check("roughtime-amplification", Roughtime, "RFC 10049 § 5.1, § 9.7", ReportLevel.Must,
+                      "Server does not send a UDP response larger than a short unpadded request (no amplification).",
+                      noAmp, ampDetail);
             }
 
         }

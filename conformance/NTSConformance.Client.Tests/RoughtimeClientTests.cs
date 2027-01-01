@@ -428,6 +428,62 @@ namespace NTSConformance.Client.Tests
 
         }
 
+        [Test]
+        public void ExtremeValidSignedMidp_DoesNotThrowArgumentOutOfRangeException()
+        {
+
+            // Craft a cryptographically valid RFC 10049 response whose MIDP exceeds DateTimeOffset.MaxValue
+            // (year 10000+ / near UInt64.MaxValue). Accessing result.Midpoint MUST return null cleanly.
+            var (rootPub, rootPriv)     = RawRoughtimeCrypto.GenerateKeyPair(RawRoughtimeConstants.VerV1_Ed25519);
+            var (onlinePub, onlinePriv) = RawRoughtimeCrypto.GenerateKeyPair(RawRoughtimeConstants.VerV1_Ed25519);
+
+            var nonce   = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            var reqPkt  = RoughtimeClient.BuildRequestPacket(RoughtimeSuites.Ed25519, rootPub, nonce, RoughtimeTransport.Tcp);
+            var root    = RawRoughtimeCrypto.HashLeaf(reqPkt);
+
+            const UInt64 extremeMidp = 0xFFFFFFFFFFFF0000UL;
+            var (deleCtx, respCtx)   = RawRoughtimeCrypto.ContextsFor(RawRoughtimeConstants.VerV1_Ed25519);
+
+            var deleBytes = RawRoughtimeWire.EncodeMessage([
+                                (RawRoughtimeConstants.TagPUBK, onlinePub),
+                                (RawRoughtimeConstants.TagMINT, RawRoughtimeWire.UInt64Le(extremeMidp - 1000)),
+                                (RawRoughtimeConstants.TagMAXT, RawRoughtimeWire.UInt64Le(extremeMidp + 1000))
+                            ]);
+            var certBytes = RawRoughtimeWire.EncodeMessage([
+                                (RawRoughtimeConstants.TagSIG,  RawRoughtimeCrypto.Sign(RawRoughtimeConstants.VerV1_Ed25519, rootPriv, deleCtx, deleBytes)),
+                                (RawRoughtimeConstants.TagDELE, deleBytes)
+                            ]);
+            var srepBytes = RawRoughtimeWire.EncodeMessage([
+                                (RawRoughtimeConstants.TagVER,  RawRoughtimeWire.UInt32Le(RawRoughtimeConstants.VerV1_Ed25519)),
+                                (RawRoughtimeConstants.TagRADI, RawRoughtimeWire.UInt32Le(3U)),
+                                (RawRoughtimeConstants.TagMIDP, RawRoughtimeWire.UInt64Le(extremeMidp)),
+                                (RawRoughtimeConstants.TagVERS, RawRoughtimeWire.UInt32ListLe(RawRoughtimeConstants.VerV1_Ed25519)),
+                                (RawRoughtimeConstants.TagROOT, root)
+                            ]);
+            var respPkt   = RawRoughtimeWire.WrapPacket(RawRoughtimeWire.EncodeMessage([
+                                (RawRoughtimeConstants.TagSIG,  RawRoughtimeCrypto.Sign(RawRoughtimeConstants.VerV1_Ed25519, onlinePriv, respCtx, srepBytes)),
+                                (RawRoughtimeConstants.TagNONC, nonce),
+                                (RawRoughtimeConstants.TagTYPE, RawRoughtimeWire.UInt32Le(1U)),
+                                (RawRoughtimeConstants.TagPATH, []),
+                                (RawRoughtimeConstants.TagSREP, srepBytes),
+                                (RawRoughtimeConstants.TagCERT, certBytes),
+                                (RawRoughtimeConstants.TagINDX, RawRoughtimeWire.UInt32Le(0U))
+                            ]));
+
+            var result = RoughtimeClient.ValidateResponsePacket(
+                             respPkt, reqPkt, nonce, [ RoughtimeVersions.V1_Ed25519 ], rootPub,
+                             "extreme-midp", RoughtimeTransport.Tcp, null, TimeSpan.FromMilliseconds(40));
+
+            Assert.Multiple(() => {
+                Assert.That(result.Success,          Is.True, result.ErrorMessage);
+                Assert.That(result.MidpointSeconds,  Is.EqualTo(extremeMidp));
+                Assert.That(() => result.Midpoint,   Throws.Nothing);
+                Assert.That(result.Midpoint,         Is.Null);
+                Assert.That(result.EffectiveRadius,  Is.EqualTo(TimeSpan.FromMilliseconds(3020)));
+            });
+
+        }
+
         #endregion
 
     }
