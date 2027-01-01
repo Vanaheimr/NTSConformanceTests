@@ -267,6 +267,46 @@ namespace NTSConformance.Client.Tests
 
         }
 
+        [Test]
+        public async Task BootstrapCertificateValidator_RejectsCertificateWhoseValidityOnlyPartiallyOverlapsUncertainty()
+        {
+
+            // Server cert expired 5 seconds ago, while the Roughtime provider has ± 60 s uncertainty:
+            // under a permissive overlap check (now - u <= NotAfter) this would slip through,
+            // whereas the conservative containment check (now + u <= NotAfter) MUST reject it.
+            var (leaf, _, rootCa) = TestCertificate.GenerateChain(
+                                        subjectCommonName: "localhost",
+                                        ipAddresses:       [ "127.0.0.1" ],
+                                        notBefore:         DateTime.UtcNow.AddDays(-10),
+                                        notAfter:          DateTime.UtcNow.AddSeconds(-5)
+                                    );
+
+            using var rootCertDotNet = X509CertificateLoader.LoadCertificate(rootCa.GetEncoded());
+            var customRoots          = new X509Certificate2Collection { rootCertDotNet };
+
+            await using var ntsServer = await NornServerFixture.StartAsync(certificate: leaf);
+
+            var wideUncertaintyClock = new RoughtimeTimeProvider(
+                                           AnchorTime:         DateTimeOffset.UtcNow,
+                                           InitialUncertainty: TimeSpan.FromSeconds(60)
+                                       );
+
+            await using var client = new NTSClient(
+                                         DomainName.Parse("127.0.0.1"),
+                                         NTSKE_Port:                 ntsServer.NTSKEPort,
+                                         NTP_Port:                   ntsServer.NTPPort,
+                                         IPVersionPreference:        IPVersionPreference.IPv4Only,
+                                         Timeout:                    TimeSpan.FromSeconds(10),
+                                         RemoteCertificateValidator: RoughtimeBootstrap.CreateCertificateValidator(wideUncertaintyClock, customRoots),
+                                         TimeProvider:               wideUncertaintyClock
+                                     );
+
+            var ke = await client.GetNTSKERecords();
+            Assert.That(ke.Success, Is.False,
+                        "Conservative bootstrap certificate check must reject a certificate expired within ± CurrentUncertainty.");
+
+        }
+
         #endregion
 
         #region RFC 10049 § 5 Exponential backoff (no wire traffic during backoff; no reset on forged signature)
