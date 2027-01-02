@@ -74,8 +74,8 @@ reset before the new association has been answered. A forged kiss costs the clie
 server that means it is asked less and less often; an authenticated kiss ends the association
 for good.
 
-Verified state on 1 January 2027, on .NET 11: **2193 tests green** in the hermetic gate (Norn's
-own 689 included), and no open deviation. The last three, answers that Norn's client should refuse
+Verified state on 1 January 2027, on .NET 11: **2213 tests green** in the hermetic gate (Norn's
+own 709 included), and no open deviation. The last three, answers that Norn's client should refuse
 and took, were fixed in Norn on that day, see [A time server that lies](#a-time-server-that-lies).
 The last one before them, Norn's NTPv4 client measuring with the second of two signed responses, was
 fixed in Norn (see [Network Time Security](#network-time-security--rfc-8915)); an earlier one,
@@ -736,6 +736,8 @@ streams out, which is the whole of what a CLI promises.
 | `norn ke` | Runs the key exchange over TLS or SSH (`--ssh`) with optional NTPv5 (`--ntpv5`) and reports the TLS/SSH details, negotiated protocols, AEAD, certificate/host key, timings and records | ✅ |
 | `norn roughtime` | Queries RFC 10049 Roughtime servers (UDP/TCP, Ed25519/Ed448/ML-DSA/hybrids/SLH-DSA), chains server lists (`--servers`), writes `application/roughtime-malfeasance+json` (`--malfeasance-out`) and independently verifies saved reports (`--verify-malfeasance`) | ✅ |
 | `norn serve` | Runs a server; `--stratum`, `--refid`, `--rate-limit`, `--deny`, `--allow`, `--ntpv5`, `--tls-port`, `--roughtime-port`, `--roughtime-keys`, `--roughtime-suites`, `--no-plain` and `--signing-key` reach the wire. An `--allow` without `--deny` is refused, with the command line that was most likely meant, and so is a network that changes nothing. A taken port fails with a sentence rather than a stack trace. Supports systemd socket activation (`LISTEN_FDS`, including `FileDescriptorName=roughtime`) and service notifications (`sd_notify`: `READY=1`, `STATUS=…`, `WATCHDOG=1`, `STOPPING=1`) | ✅ |
+| Exit codes | 0 success, 1 the operation failed, 2 the command line could not be understood — a mistyped option is an error rather than a shrug | ✅ |
+| `--json` | stdout carries the document and nothing else; warnings and errors stay on stderr, including on failure | ✅ |
 
 ### Roughtime — RFC 10049 (and crypto-agile Ed448 / PQC suites)
 
@@ -769,8 +771,6 @@ independently by `RawRoughtime` and `ScriptedRoughtimeServer`.
 > signs with capital `T`). Norn's server signs with the RFC 10049 prose string, while Norn's v1
 > verifier accepts both casings (keeping delegation and response contexts strictly disjoint) so it
 > interoperates seamlessly with every deployed RFC 10049 peer.
-| Exit codes | 0 success, 1 the operation failed, 2 the command line could not be understood — a mistyped option is an error rather than a shrug | ✅ |
-| `--json` | stdout carries the document and nothing else; warnings and errors stay on stderr, including on failure | ✅ |
 
 ### Planned
 

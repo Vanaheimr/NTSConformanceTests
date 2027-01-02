@@ -61,7 +61,8 @@ namespace NTSConformance.Server.Tests
                              ]);
             var tcpReqPkt  = RawRoughtimeWire.WrapPacket(tcpReqBody);
 
-            var tcpRespPkt = await RawRoughtimeWire.ExchangeTcpAsync(IPAddress.Loopback, server.TcpPort!.Value.ToUInt16(), tcpReqPkt, TimeSpan.FromSeconds(10));
+            // SLH-DSA-SHA2-128s signs both DELE and SREP in software and can exceed 10 s under parallel CI load.
+            var tcpRespPkt = await RawRoughtimeWire.ExchangeTcpAsync(IPAddress.Loopback, server.TcpPort!.Value.ToUInt16(), tcpReqPkt, TimeSpan.FromSeconds(30));
             VerifyResponseIndependently(tcpRespPkt, tcpReqPkt, nonce, ExpectedVersionId, rootKey.PublicKey);
 
             if (AlsoTestUdp)
